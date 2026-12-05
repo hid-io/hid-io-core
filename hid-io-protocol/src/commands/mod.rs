@@ -1882,8 +1882,8 @@ pub trait Commands<
         match buf.ptype {
             HidIoPacketType::Data | HidIoPacketType::Nak if buf.data.len() % 2 == 0 => {
                 let mut failed_ids = Vec::<u16, H>::new();
-                for bytes in buf.data.chunks_exact(2) {
-                    let id = u16::from_le_bytes([bytes[0], bytes[1]]);
+                for &bytes in buf.data.as_chunks::<2>().0 {
+                    let id = u16::from_le_bytes(bytes);
                     if (buf.ptype == HidIoPacketType::Nak
                         || self.h0019_host_macro_trigger(id).is_err())
                         && failed_ids.push(id).is_err()
