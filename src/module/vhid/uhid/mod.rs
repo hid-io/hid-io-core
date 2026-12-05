@@ -622,10 +622,10 @@ pub fn udev_find_device(
     let mut enumerator = udev::Enumerator::new().unwrap();
     enumerator.match_subsystem("input").unwrap();
     enumerator
-        .match_attribute("id/vendor", format!("{:04x}", vhid::IC_VID))
+        .match_attribute("id/vendor", format!("{vid:04x}"))
         .unwrap();
     enumerator
-        .match_attribute("id/product", format!("{:04x}", vhid::IC_PID_KEYBOARD))
+        .match_attribute("id/product", format!("{pid:04x}"))
         .unwrap();
     enumerator.match_attribute("uniq", uniq.clone()).unwrap();
 
