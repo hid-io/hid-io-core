@@ -20,6 +20,11 @@
 
 use rustc_version::{version, Version};
 
+// The build script links libgit2 for Git metadata on Windows hosts.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {}
+
 // ----- Functions -----
 
 fn main() {

@@ -872,7 +872,7 @@ mod test {
             // These are the expected messages
             // Due to how evdev works, it's possible that at least one additional empty packet will be
             // sent. Just ignore any extra packets.
-            let expected_msgs = vec![vec![4], vec![4, 5], vec![5], vec![]];
+            let expected_msgs: [&[u8]; 4] = [&[4], &[4, 5], &[5], &[]];
             let mut msg_pos = 0;
 
             loop {
@@ -885,7 +885,7 @@ mod test {
                         }
 
                         // Verify the incoming keypresses
-                        if msg.data.data.to_vec() == expected_msgs[msg_pos] {
+                        if msg.data.data.as_slice() == expected_msgs[msg_pos] {
                             msg_pos += 1;
                             if msg_pos == expected_msgs.len() {
                                 *status.write().unwrap() = true;
