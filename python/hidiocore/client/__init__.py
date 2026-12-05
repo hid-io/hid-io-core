@@ -22,535 +22,229 @@ HID-IO Python Client Library
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-# Imports
 import asyncio
+import ipaddress
 import logging
-import os
-import pygtail
-import random
-import socket
 import ssl
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-# Capnp Imports
 import capnp
-import hidiocore.schema.hidio_capnp as hidio_capnp
+from pygtail import Pygtail
 
-# Logging
+_SCHEMA = Path(__file__).resolve().parents[1] / "schema"
+hidio_capnp = capnp.load(str(_SCHEMA / "hidio.capnp"))
+keyboard_capnp = capnp.load(str(_SCHEMA / "keyboard.capnp"))
 logger = logging.getLogger(__name__)
 
 
 class NodesSubscriberImpl(hidio_capnp.HidIo.NodesSubscriber.Server):
-    '''
-    NodesSubscriber response interface for HID-IO
-    '''
-    def __init__(self, hidioclient):
-        hidio_capnp.HidIo.NodesSubscriber.Server.__init__(self)
+    def __init__(self, client):
+        self.client = client
 
-        # Reference used to make callback
-        self.hidioclient = hidioclient
+    async def nodesUpdate(self, nodes, **kwargs):
+        self.client.on_nodesupdate(nodes)
 
-    def nodesUpdate(self, nodes, **kwargs):
-        '''
-        Push notification from HID-IO Core that the nodes
-        list has updated
-        '''
-        self.hidioclient.on_nodesupdate(nodes)
+
+class _OpticalSubscriber(keyboard_capnp.Keyboard.Subscriber.Server):
+    def __init__(self):
+        self.reading = asyncio.get_running_loop().create_future()
+
+    async def update(self, signal, **kwargs):
+        if signal.data.which() != "cli" or self.reading.done():
+            return
+        for line in signal.data.cli.output.splitlines():
+            key, separator, value = line.partition("=")
+            if key == "PA1" and separator and value.isascii() and value.isdecimal():
+                count = int(value)
+                if 0 <= count <= 4095:
+                    self.reading.set_result(count)
+                    return
+
+
+
+def _loopback(host):
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class HidIoClient:
-    '''
-    HID-IO RPC interface class
+    """Async HID-IO RPC connection with session and reconnecting interfaces."""
 
-    Handles socket reconnections for you.
-    Generally returns an error if the socket is no longer available.
-    '''
-
-    AUTH_NONE = 'None'
-    AUTH_BASIC = 'Basic'
-    AUTH_ADMIN = 'Admin'
+    AUTH_NONE = "None"
+    AUTH_BASIC = "Basic"
+    AUTH_ADMIN = "Admin"
 
     def __init__(self, client_name):
-        '''
-        Initializes socket connection and capnproto schemas
-
-        @param client_name: Name of the client, used for logging/info
-        '''
-        self.retry_task = None
-        self.retry_connection = True
-        self.addr = None
-        self.port = None
-        self.ctx = None
-        self.reader = None
-        self.writer = None
-        self.client = None
-        self.cap = None
-        self.overalltasks = []
-        self.auth = self.AUTH_NONE
-        self.loop = None
         self.client_name = client_name
+        self.serial = uuid.uuid4().hex
+        self.client = self.cap = self.port = None
+        self.version_info = self.daemon_name = None
+        self.core_log_files = []
+        self.core_current_log_file = self.core_current_log_file_offset = None
+        self.retry_connection = False
 
-        self.version_info = None
-        self.daemon_name = None
-        self.core_log_files = None
-        self.core_current_log_file = None
+    @asynccontextmanager
+    async def session(
+        self, auth=AUTH_NONE, addr="localhost", port=7185, *,
+        ssl_context=None, key_path=None, timeout=3, follow_logs=False,
+    ):
+        """Open one session. The caller must enter capnp.kj_loop() first."""
+        if auth not in (self.AUTH_NONE, self.AUTH_BASIC, self.AUTH_ADMIN):
+            raise ValueError("Unknown HID-IO authentication level")
+        if self.client is not None:
+            raise RuntimeError("Client already has an open session")
+        local = _loopback(addr)
+        if ssl_context is None:
+            if not local:
+                raise ValueError("Remote HID-IO connections require a verified TLS context")
+            # The daemon generates a fresh self-signed certificate on startup.
+            ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+        elif not local and (not ssl_context.check_hostname or ssl_context.verify_mode != ssl.CERT_REQUIRED):
+            raise ValueError("Remote HID-IO connections require certificate and hostname verification")
+        if not local and auth != self.AUTH_NONE and key_path is None:
+            raise ValueError("Remote authentication requires an explicit local key path")
 
-        # Generate serial number once per initialization
-        # Just a random number
-        self.serial = "{} - pid:{}".format(random.getrandbits(64), os.getpid())
-
-    def __del__(self):
-        '''
-        Forceably cancel all async tasks when deleting the object
-        '''
-        # Make sure we have a reference to the running loop
-        if not self.loop:
-            self.loop = asyncio.get_event_loop()
-        asyncio.ensure_future(self.disconnect(), loop=self.loop)
-
-    async def socketreader(self):
-        '''
-        Reads from asyncio socket and writes to pycapnp client interface
-        '''
-        while self.retry_task:
-            try:
-                # Must be a wait_for in order to give watch_connection a slot
-                # to try again
-                data = await asyncio.wait_for(
-                    self.reader.read(4096),
-                    timeout=5.0
-                )
-            except asyncio.TimeoutError:
-                logger.debug("socketreader timeout.")
-                continue
-            except Exception as err:
-                logger.error("Unknown socketreader err: %s", err)
-                return False
-            self.client.write(data)
-        logger.debug("socketreader done.")
-        return True
-
-    async def socketwriter(self):
-        '''
-        Reads from pycapnp client interface and writes to asyncio socket
-        '''
-        while self.retry_task:
-            try:
-                # Must be a wait_for in order to give watch_connection a slot
-                # to try again
-                data = await asyncio.wait_for(
-                    self.client.read(4096),
-                    timeout=5.0
-                )
-                self.writer.write(data.tobytes())
-            except asyncio.TimeoutError:
-                logger.debug("socketwriter timeout.")
-                continue
-            except Exception as err:
-                logger.error("Unknown socketwriter err: %s", err)
-                return False
-        logger.debug("socketwriter done.")
-        return True
-
-    async def socketwatcher(self):
-        '''
-        Periodically attempts to make an API call with a timeout to validate
-        the server is still alive
-        '''
-        while self.retry_task:
-            try:
-                await asyncio.wait_for(
-                    self.cap.alive().a_wait(),
-                    timeout=1.0
-                )
-                logger.debug("Server connection ok.")
-                await asyncio.sleep(2)
-            except asyncio.TimeoutError:
-                logging.debug("Server connection failed, disconnecting.")
-                # End other tasks
-                await self.disconnect(retry_connection=True)
-                return False
-            except Exception as err:
-                logger.error("Unknown socketwatcher err: %s", err)
-                return False
-        logger.debug("socketwatcher done.")
-        return True
-
-    async def nodeswatcher(self):
-        '''
-        Processes node list updates
-        '''
+        tasks = []
+        stream = None
+        connected = False
         try:
-            subscriber = NodesSubscriberImpl(self)
-            promise = (await self.auth_promise().a_wait()).port.subscribeNodes(subscriber)
-            await promise.a_wait()
-            while self.retry_task:
-                await asyncio.sleep(1)
-        except Exception as err:
-            logger.error("Unknown nodeswatcher err: %s", err)
-            return False
-        logger.debug("nodeswatcher done.")
-        return True
-
-    def reset_corelog_followposition(self):
-        '''
-        Resets the hid-io-core log position
-        Will cause the watcher to re-emit the entire log file
-        '''
-        try:
-            os.remove(self.core_current_log_file_offset)
-        except Exception as err:
-            logger.warn("No hid-io-core log offset file: %s", err)
-
-    async def corelogwatcher(self):
-        '''
-        Watches for activity on the hid-io-core log file
-        '''
-        while self.retry_task:
-            # Make sure there is a log file to watch
-            if self.core_current_log_file:
-                try:
-                    for line in pygtail.Pygtail(
-                        self.core_current_log_file,
-                        offset_file=self.core_current_log_file_offset
-                    ):
-                        self.on_core_log_entry(line)
-                except Exception as err:
-                    logger.error(err)
-                await asyncio.sleep(0.5)
-            else:
-                await asyncio.sleep(1)
-
-    async def socketconnection(self):  # noqa: C901
-        '''
-        Main socket connection function
-        May be called repeatedly when trying to open a connection
-        '''
-        # Make sure we retry tasks on reconnection
-        self.retry_task = True
-
-        # Setup SSL context
-        self.ctx = ssl.SSLContext(protocol=ssl.PROTOCOL_TLSv1_2)
-
-        # Handle both IPv4 and IPv6 cases
-        try:
-            logging.debug("Try IPv4 (may autodetect IPv6)")
-            self.reader, self.writer = await asyncio.wait_for(
-                asyncio.open_connection(
-                    self.addr, self.port,
-                    ssl=self.ctx,
-                ),
-                timeout=1.0,
-            )
-        except (asyncio.TimeoutError, OSError):
-            logging.debug("Try IPv6")
-            try:
-                self.reader, self.writer = await asyncio.wait_for(
-                    asyncio.open_connection(
-                        self.addr, self.port,
-                        ssl=self.ctx,
-                        family=socket.AF_INET6
-                    ),
-                    timeout=1.0,
+            async with asyncio.timeout(timeout):
+                stream = await capnp.AsyncIoStream.create_connection(
+                    host=addr, port=int(port), ssl=ssl_context, server_hostname=addr,
                 )
-            except (asyncio.TimeoutError, OSError):
-                logger.debug(
-                    "Retrying port connection {}:{} auth level {}".format(
-                        self.addr,
-                        self.port,
-                        self.auth
+                self.client = capnp.TwoPartyClient(stream)
+                self.cap = self.client.bootstrap().cast_as(hidio_capnp.HidIoServer)
+                self.version_info = (await self.cap.version()).version
+                self.daemon_name = (await self.cap.name()).name
+                if auth != self.AUTH_NONE:
+                    uid = (await self.cap.id()).id
+                    if key_path is None:
+                        key_info = (await self.cap.key()).key
+                        key_path = key_info.basicKeyPath if auth == self.AUTH_BASIC else key_info.authKeyPath
+                    key = Path(key_path).read_text(encoding="utf-8")
+                    request = self.cap.basic_request() if auth == self.AUTH_BASIC else self.cap.auth_request()
+                    request.info.type = "hidioApi"
+                    request.info.name = self.client_name
+                    request.info.serial = self.serial
+                    request.info.id = uid
+                    request.key = key
+                    self.port = (await request.send()).port
+                    subscriber = NodesSubscriberImpl(self)
+                    # Retain the capability for the lifetime of the session.
+                    subscribed = await self.port.subscribeNodes(subscriber=subscriber)
+                    _subscription = subscribed.subscription
+                if follow_logs and local:
+                    self.core_log_files = list((await self.cap.logFiles()).paths)
+                    self.core_current_log_file = next(
+                        (path for path in self.core_log_files if "rCURRENT" in Path(path).name), None,
                     )
-                )
-                return False
+                    if self.core_current_log_file:
+                        self.core_current_log_file_offset = f"{self.core_current_log_file}.offset.{self.serial}"
+                        tasks.append(asyncio.create_task(self._follow_logs()))
+            connected = True
+            await self.on_connect(self.cap, self.port)
+            yield self
+        finally:
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if self.client is not None:
+                self.client.close()
+            elif stream is not None:
+                stream.close()
+            self.client = self.cap = self.port = None
+            self.version_info = self.daemon_name = None
+            if connected:
+                await self.on_disconnect()
 
-        self.overalltasks = []
-
-        # Assemble reader and writer tasks, run in the background
-        logging.debug("Backgrounding socket reader and writer functions")
-        coroutines = [self.socketreader(), self.socketwriter()]
-        self.overalltasks.append(asyncio.gather(*coroutines, return_exceptions=True))
-
-        # Start TwoPartyClient using TwoWayPipe (takes no arguments in this mode)
-        logging.debug("Starting TwoPartyClient")
-        self.client = capnp.TwoPartyClient()
-        logging.debug("Starting Bootstrap")
-        self.cap = self.client.bootstrap().cast_as(hidio_capnp.HidIoServer)
-
-        # Start watcher to restart socket connection if it is lost
-        logging.debug("Backgrounding socketwatcher")
-        watcher = [self.socketwatcher()]
-        self.overalltasks.append(asyncio.gather(*watcher, return_exceptions=True))
-
-        # Start hid-io-core log watcher
-        logging.debug("Backgrounding corelogwatcher")
-        watcher = [self.corelogwatcher()]
-        self.overalltasks.append(asyncio.gather(*watcher, return_exceptions=True))
-
-        # Lookup version information
-        self.version_info = (await self.cap.version().a_wait()).version
-        logger.info(self.version_info)
-
-        # Lookup uid
-        self.uid_info = (await self.cap.id().a_wait()).id
-        logger.info("uid: %s", self.uid_info)
-
-        # Lookup name
-        self.daemon_name = (await self.cap.name().a_wait()).name
-        logger.info("name: %s", self.daemon_name)
-
-        # Lookup log files
-        self.core_log_files = (await self.cap.logFiles().a_wait()).paths
-        logger.info("hid-io-core log files: %s", self.core_log_files)
-        try:
-            self.core_current_log_file = [f for f in self.core_log_files if 'rCURRENT' in f][0]
-            self.core_current_log_file_offset = "{}.offset.{}".format(
-                self.core_current_log_file,
-                self.uid_info
-            )
-            self.reset_corelog_followposition()
-        except IndexError:
-            self.core_current_log_file = None
-            logger.warn("Could not find current hid-io-core log file...")
-
-        # AUTH_NONE doesn't need to go any further
-        cap_auth = None
-        if self.auth:
-            # Lookup key information
-            self.key_info = (await self.cap.key().a_wait()).key
-            logger.info(self.key_info)
-
-            # Lookup key for auth level
-            key_lookup = {
-                self.AUTH_BASIC: self.key_info.basicKeyPath,
-                self.AUTH_ADMIN: self.key_info.authKeyPath,
-            }
-            key_location = key_lookup[self.auth]
-
-            # Fail connection if authentication key cannot be read
-            # This usually means that the client doesn't have permission
-            self.key = None
-            try:
-                with open(key_location, 'r') as myfile:
-                    self.key = myfile.read()
-            except OSError as err:
-                # XXX (HaaTa): Commented out as this info is sensitive
-                #  logger.error("Could not read '%s'. This usually means insufficient permissions.", key_location)
-                logger.error("Could not read keyfile. This usually means insufficient permissions.")
-                logger.error(err)
-                await self.disconnect()
-                return False
-            logger.info("Key: %s", self.key)
-
-            # Connect to specified auth level
-            cap_auth = await self.capability_authenticate()
-            if not cap_auth:
-                await self.disconnect()
-                return False
-            logger.debug("Authenticated with %s", self.auth)
-
-            # Add nodes subscription
-            background_tasks = [self.nodeswatcher()]
-            self.overalltasks.append(asyncio.gather(*background_tasks, return_exceptions=True))
-
-        # Callback
-        await self.on_connect(self.cap, cap_auth)
-
-        # Spin here until connection is broken
-        while self.retry_task:
-            await asyncio.sleep(1)
-        logger.debug("socketconnection done.")
-
-    async def connect(self, auth=AUTH_NONE, addr='localhost', port='7185'):
-        '''
-        Attempts to reconnect to the secured port
-        Will gather keys for interfaces
-        '''
-        self.addr = addr
-        self.port = port
-        self.auth = auth
-        self.loop = asyncio.get_event_loop()
-        logger.info("Connecting to {}:{} with auth level {}".format(self.addr, self.port, self.auth))
-
-        # Enable task and connection retries
-        self.retry_task = True
+    async def connect(self, auth=AUTH_NONE, addr="localhost", port=7185, **options):
+        """Reconnect until disconnect() is requested. Owns the KJ loop."""
         self.retry_connection = True
-
-        # Continue to reconnect until specified to stop
-        while self.retry_connection:
-            try:
-                await self.socketconnection()
-            except Exception as err:
-                logger.error("Unhandled Exception")
-                logger.error(err)
-            await asyncio.sleep(1)
-            logger.debug("connect retry: %s", self.retry_connection)
-
-        # Remove reference to loop once we finish
-        self.loop = None
-        logger.debug("Connection ended")
-
-    async def disconnect(self, retry_connection=False):
-        '''
-        Forceably disconnects the server
-
-        @param retry_connection: If set to True, will attempt to reconnect to server
-        '''
-        logger.info("Disconnecting from {}:{} (auth level {})".format(self.addr, self.port, self.auth))
-
-        # Callback
-        await self.on_disconnect()
-
-        # Indicate if we are stopping the connection
-        # This needs to be set before ending tasks
-        if not retry_connection:
+        try:
+            async with capnp.kj_loop():
+                while self.retry_connection:
+                    try:
+                        async with self.session(auth, addr, port, **options):
+                            if self.client is not None:
+                                await self.client.on_disconnect()
+                    except (OSError, TimeoutError, capnp.KjException) as error:
+                        if self.retry_connection:
+                            logger.warning("HID-IO connection ended: %s", error)
+                    if self.retry_connection:
+                        await asyncio.sleep(1)
+        finally:
             self.retry_connection = False
 
-        # Gently end tasks (should not delay more than 5 seconds)
-        self.retry_task = False
-        logger.debug("Tasks open: %s", len(self.overalltasks))
-        for index, task in enumerate(self.overalltasks):
-            logger.debug("Ending task: %s", index)
-            await task
+    async def disconnect(self, retry_connection=False):
+        self.retry_connection = retry_connection
+        if self.client is not None:
+            self.client.close()
 
-        # Cleanup state
-        self.reader = None
-        self.writer = None
-        self.ctx = None
-        self.client = None
-        self.cap = None
+    async def _follow_logs(self):
+        while True:
+            try:
+                entries = await asyncio.to_thread(
+                    lambda: list(Pygtail(
+                        self.core_current_log_file, offset_file=self.core_current_log_file_offset,
+                    ))
+                )
+                for entry in entries:
+                    self.on_core_log_entry(entry)
+            except OSError as error:
+                logger.debug("Unable to read HID-IO log: %s", error)
+            await asyncio.sleep(0.5)
 
-        self.version_info = None
-        self.daemon_name = None
-
-        # Stop retrying connection if specified
-        if retry_connection:
-            logger.debug("Retrying connection.")
-            return
-        logger.debug("Stopping client.")
-
-    async def on_connect(self, cap, cap_auth):
-        '''
-        This callback is meant to be overridden
-        It is called on server connection events.
-        This may occur if the server restarts, or due to some network issue.
-
-        @param cap: Reference to capnp HidIoServer interface
-        @param cap_auth: Reference to capnp HidIo interface
-                         (May be set to None, if not authenticated)
-        '''
-
-    async def on_disconnect(self):
-        '''
-        This callback is meant to be overridden
-        It is called on server disconnection events.
-        This may occur if the server dies, or due to some network issue.
-        '''
-
-    def on_nodesupdate(self, nodes):
-        '''
-        This callback is an asynchronous event by HID-IO Core
-        If connected, will return a list of nodes only when the list updates
-        '''
-
-    def on_core_log_entry(self, entry):
-        '''
-        This callback is triggered whenever a new entry is made
-        in the hid-io-core log file.
-        If hid-io-core is not available the location of the log
-        file is not known (and thus will not be called).
-        It's possible that the location of the log file can
-        change on hid-io-core restart.
-        i.e. this function will follow the new log file as soon
-        as it is known.
-
-        The log file location is not cleared on disconnect in case
-        of problems starting/reconnecting with hid-io-core.
-        '''
+    def reset_corelog_followposition(self):
+        if self.core_current_log_file_offset is not None:
+            Path(self.core_current_log_file_offset).unlink(missing_ok=True)
 
     def capability_hidioserver(self):
-        '''
-        Returns a reference to the capability
-        This will be refreshed on each on_connect callback event.
-        '''
         return self.cap
 
-    def auth_promise(self):
-        '''
-        Returns a promise that can be awaited or pipelined
-        This will return None if not authenticated
-        '''
-        if self.auth:
-            # Connect to specified auth level
-            key_usage = {
-                self.AUTH_BASIC: self.cap.basic_request(),
-                self.AUTH_ADMIN: self.cap.auth_request(),
-            }
-
-            request = key_usage[self.auth]
-            request.key = self.key
-            request.info.type = 'hidioApi'
-            request.info.name = self.client_name
-            request.info.serial = self.serial
-            request.info.id = self.uid_info
-
-            return request.send()
-        return None
-
     async def capability_authenticate(self):
-        '''
-        Returns a reference to the authenticated capability
-        This will return None if not authenticated.
-        '''
-        if self.auth:
-            # Get auth promise
-            promise = self.auth_promise()
-
-            # Validate auth key
-            try:
-                cap_auth = (await promise.a_wait()).port
-            except Exception:
-                logger.error("Invalid auth key!")
-                return None
-            return cap_auth
-        return None
+        return self.port
 
     def retry_connection_status(self):
-        '''
-        Returns whether or not connection retry is enabled
-        Certain events will turn this off (Ctrl+C, bad auth level)
-        Use this to stop the event loop.
-        '''
         return self.retry_connection
 
     def version(self):
-        '''
-        If connected successfully, will return version information
-
-        For example:
-        ( version = "0.1.0-beta (git v0.1.0-beta-12-ge5d51a6)",
-          buildtime = "Wed, 09 Oct 2019 06:46:18 +0000",
-          serverarch = "x86_64-apple-darwin",
-          compilerversion = "rustc 1.38.0-nightly (9703ef666 2019-08-10)" )
-        '''
         return self.version_info
 
     def name(self):
-        '''
-        If connected successfully, will return the name of the HidIo daemon
-
-        Fox example:
-        hid-io-core
-        '''
         return self.daemon_name
 
     async def nodes(self):
-        '''
-        If connected, will return a list of nodes
-        '''
-        # Gather initial list of nodes
-        if self.auth:
-            nodes = (
-                await self.auth_promise().port.nodes().a_wait()
-            )
-            logger.info("nodes: %s", nodes)
-            return nodes
-        return []
+        return (await self.port.nodes()).nodes if self.port is not None else []
+
+    async def read_optical(self, node, timeout=3):
+        """Ask a compatible keyboard destination for one PA1 ADC sample."""
+        if str(node.type) not in ("usbKeyboard", "bleKeyboard"):
+            raise ValueError("Select a keyboard destination")
+        keyboard = node.node.keyboard
+        subscriber = _OpticalSubscriber()
+        async with asyncio.timeout(timeout):
+            subscribed = await keyboard.subscribe(subscriber=subscriber, options=[{"type": "cliOutput"}])
+            _subscription = subscribed.subscription
+            await keyboard.cliCommand(command="optical")
+            return await subscriber.reading
+
+    async def on_connect(self, cap, cap_auth):
+        """Override to handle successful connections."""
+
+    async def on_disconnect(self):
+        """Override to handle session shutdown."""
+
+    def on_nodesupdate(self, nodes):
+        """Override to handle node-list notifications."""
+
+    def on_core_log_entry(self, entry):
+        """Override to handle local log lines when follow_logs is enabled."""

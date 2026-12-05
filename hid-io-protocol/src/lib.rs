@@ -22,7 +22,6 @@
 // ----- Modules -----
 
 #![no_std]
-#![feature(associated_type_defaults)]
 
 pub mod buffer;
 pub mod commands;
@@ -36,9 +35,13 @@ use heapless::Vec;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
 #[cfg(feature = "defmt")]
-use defmt::{error, trace, warn};
+use defmt::trace;
+#[cfg(all(feature = "defmt", feature = "server"))]
+use defmt::{error, warn};
 #[cfg(not(feature = "defmt"))]
-use log::{error, trace, warn};
+use log::trace;
+#[cfg(all(not(feature = "defmt"), feature = "server"))]
+use log::{error, warn};
 
 // ----- Macros -----
 
@@ -527,7 +530,7 @@ impl<const H: usize> HidIoPacketBuffer<H> {
         let payload_len = self.payload_len();
 
         let fullpackets = (data_len / payload_len) * (payload_len + u32::from(hdr_len));
-        let partialpacket = if data_len % payload_len > 0 || data_len == 0 {
+        let partialpacket = if !data_len.is_multiple_of(payload_len) || data_len == 0 {
             data_len % payload_len + u32::from(hdr_len)
         } else {
             0

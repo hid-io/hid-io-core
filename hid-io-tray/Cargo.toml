@@ -1,0 +1,19 @@
+[package]
+name = "hid-io-tray"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+[features]
+qualification = []
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev", "windows-native"] }
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tao = "0.35"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+uhid-virt = "0.0.8"

@@ -8,7 +8,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       matrix:
-        python-version: [3.7]
+        python-version: ["3.14"]
     steps:
       - uses: actions/checkout@v3
       - uses: dtolnay/rust-toolchain@nightly
@@ -29,8 +29,7 @@ jobs:
           CFLAGS: -fPIC
         working-directory: ./python
         run: |
-          python -m pip install cython
-          python -m pip install -r requirements.txt
+          python -m pip install . pytest
           python -m pytest -vvv
 
   build:
@@ -44,7 +43,7 @@ jobs:
           choco install capnproto
       - name: Cargo Install
         run: cargo install --path . --bins --examples --root dist
-      - uses: actions/upload-artifact@v1.0.0
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: win_release_binaries
           path: dist/bin

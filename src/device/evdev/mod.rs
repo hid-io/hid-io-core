@@ -764,9 +764,9 @@ impl EvdevDevice {
                 debug!(
                     "uid:{} {:?} {:?} {}",
                     self.uid,
-                    &result.1.event_type(),
-                    &result.1.event_code,
-                    &result.1.value
+                    result.1.event_type(),
+                    result.1.event_code,
+                    result.1.value
                 );
 
                 match result.0 {
@@ -778,9 +778,9 @@ impl EvdevDevice {
                             warn!(
                                 "Dropped: uid:{} {:?} {:?} {}",
                                 self.uid,
-                                &result.1.event_type(),
-                                &result.1.event_code,
-                                &result.1.value
+                                result.1.event_type(),
+                                result.1.event_code,
+                                result.1.value
                             );
                             event = device.next_event(evdev_rs::ReadFlag::SYNC);
                             if event.is_ok() {
@@ -800,7 +800,7 @@ impl EvdevDevice {
                             ) => {
                                 if drop_until_next_syn_report {
                                     // Drop any queued events
-                                    event_queue = vec![];
+                                    event_queue.clear();
                                     drop_until_next_syn_report = false;
                                 } else {
                                     // - Send enqueued events -
@@ -976,23 +976,23 @@ fn device_type(
     }
 }
 
-/// evdev processing
-///
-/// TODO
-/// udev to wait on new evdev devices
-/// udev to scan for already attached devices
-/// Allocate uid per unique device
-/// Have list of evdev devices to query
-/// Handle removal and re-insertion with same uid
-/// Use async to wait for evdev events (block on next event, using spawn_blocking)
-/// Send mailbox message with necessary info (API will handle re-routing message)
+// evdev processing
+//
+// TODO
+// udev to wait on new evdev devices
+// udev to scan for already attached devices
+// Allocate uid per unique device
+// Have list of evdev devices to query
+// Handle removal and re-insertion with same uid
+// Use async to wait for evdev events (block on next event, using spawn_blocking)
+// Send mailbox message with necessary info (API will handle re-routing message)
 
-/// hidapi processing
-///
-/// This thread periodically refreshes the USB device list to see if a new device needs to be attached
-/// The thread also handles reading/writing from connected interfaces
-///
-/// XXX (HaaTa) hidapi is not thread-safe on all platforms, so don't try to create a thread per device
+// hidapi processing
+//
+// This thread periodically refreshes the USB device list to see if a new device needs to be attached
+// The thread also handles reading/writing from connected interfaces
+//
+// XXX (HaaTa) hidapi is not thread-safe on all platforms, so don't try to create a thread per device
 /*
 async fn processing(mut mailbox: mailbox::Mailbox) {
     info!("Spawning hidapi spawning thread...");

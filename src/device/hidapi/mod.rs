@@ -60,59 +60,33 @@ impl std::io::Read for HidApiDevice {
             }
             Err(e) => {
                 warn!("Read - {:?}", e);
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    format!("{e:?}"),
-                ))
+                Err(std::io::Error::other(format!("{e:?}")))
             }
         }
     }
 }
+fn usb_report(payload: &[u8]) -> std::io::Result<[u8; USB_FULLSPEED_PACKET_SIZE + 1]> {
+    let mut report = [0; USB_FULLSPEED_PACKET_SIZE + 1];
+    let destination = report.get_mut(1..1 + payload.len()).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "HID-IO USB report too large",
+        )
+    })?;
+    destination.copy_from_slice(payload);
+    Ok(report)
+}
+
 impl std::io::Write for HidApiDevice {
-    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-        let buf = {
-            #[allow(clippy::needless_bool)]
-            #[allow(clippy::if_same_then_else)]
-            let prepend = if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
-                // If the first byte is a 0 its not tranmitted
-                // https://github.com/node-hid/node-hid/issues/187#issuecomment-282863702
-                //_buf[0] == 0x00
-                // TODO(HaaTa): This behaviour seems to have changed?
-                // Or perhaps a hid-io-protocol bug was fixed
-                true
-            } else if cfg!(target_os = "windows") {
-                // The first byte always seems to be stripped and not tranmitted
-                // https://github.com/node-hid/node-hid/issues/187#issuecomment-285688178
-                true
-            } else {
-                // TODO: Test other platforms
-                false
-            };
-
-            // Add a report id (unused) if needed so our actual first byte
-            // of the packet is sent correctly
-            if prepend {
-                let mut new_buf = vec![0x00];
-                new_buf.extend(_buf);
-                new_buf
-            } else {
-                _buf.to_vec()
-            }
-        };
-
-        match self.device.write(&buf) {
-            Ok(len) => {
-                trace!("Sent {} bytes", len);
-                trace!("{:x?}", &buf[0..len]);
-                Ok(len)
-            }
-            Err(e) => {
-                warn!("Write - {:?} {:x?}", e, buf);
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    format!("{e:?}"),
-                ))
-            }
+    fn write(&mut self, payload: &[u8]) -> std::io::Result<usize> {
+        let report = usb_report(payload)?;
+        match self.device.write(&report) {
+            Ok(size) if size == report.len() => Ok(payload.len()),
+            Ok(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "Short HID-IO USB write",
+            )),
+            Err(error) => Err(std::io::Error::other(error)),
         }
     }
 
@@ -240,10 +214,7 @@ async fn processing(mailbox: mailbox::Mailbox) {
                 static ref RE: Regex =
                     Regex::new(r"([0-9a-fA-F][0-9a-fA-F]:){5}([0-9a-fA-F][0-9a-fA-F])").unwrap();
             }
-            let is_ble = RE.is_match(match device_info.serial_number() {
-                Some(s) => s,
-                _ => "",
-            });
+            let is_ble = RE.is_match(device_info.serial_number().unwrap_or_default());
 
             // Basically, we need to copy the path string to deal with lifetime issues
             let device_path = std::ffi::CString::new(device_info.path().to_bytes())
@@ -359,4 +330,21 @@ pub async fn initialize(mailbox: mailbox::Mailbox) {
         })
         .await
         .unwrap();
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn report_id_and_padding_preserve_short_commands() {
+        let report = usb_report(&[0, 3, 1, 0, 7]).unwrap();
+        assert_eq!(&report[..6], &[0, 0, 3, 1, 0, 7]);
+        assert!(report[6..].iter().all(|&byte| byte == 0));
+        assert_eq!(&usb_report(&[5; 64]).unwrap()[1..], &[5; 64]);
+        assert_eq!(
+            usb_report(&[0; 65]).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 }
