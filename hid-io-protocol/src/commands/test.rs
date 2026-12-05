@@ -522,6 +522,28 @@ fn h0000_supported_ids_test() {
     assert!(process.is_ok(), "process_rx2 => {:?}", process);
 }
 
+#[test]
+fn supported_ids_accepts_empty_and_rejects_malformed_replies() {
+    let mut handler = CommandInterface::<8, 8, 64, 100, 99, 98, 96, 110, 3>::new(&[]).unwrap();
+    let reply = |data: &[u8]| {
+        let mut packet = HidIoPacketBuffer::new();
+        packet.ptype = HidIoPacketType::Ack;
+        packet.id = HidIoCommandId::SupportedIds;
+        packet.data.extend_from_slice(data).unwrap();
+        packet.done = true;
+        packet
+    };
+    handler.h0000_supported_ids_handler(reply(&[])).unwrap();
+    assert!(matches!(
+        handler.h0000_supported_ids_handler(reply(&[0])),
+        Err(CommandError::DataVecTooSmall)
+    ));
+    assert!(matches!(
+        handler.h0000_supported_ids_handler(reply(&[0xfe, 0xff])),
+        Err(CommandError::InvalidId(0xfffe))
+    ));
+}
+
 // Build test entries
 #[derive(Debug)]
 struct H0001TestEntry<'a> {

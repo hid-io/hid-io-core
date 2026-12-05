@@ -119,3 +119,24 @@ impl<const Q: usize, const N: usize> Buffer<Q, N> {
         self.len() == self.capacity()
     }
 }
+
+#[test]
+fn queue_preserves_fifo_and_can_be_reused_after_clear() {
+    let mut buffer = Buffer::<3, 4>::new();
+    assert!(buffer.is_empty());
+    assert_eq!(buffer.capacity(), 2);
+    assert!(buffer.peek().is_none());
+    let first = Vec::from_slice(&[1, 2]).unwrap();
+    let second = Vec::from_slice(&[3]).unwrap();
+    buffer.enqueue(first.clone()).unwrap();
+    buffer.enqueue(second.clone()).unwrap();
+    assert!(buffer.is_full());
+    assert_eq!(buffer.enqueue(first.clone()), Err(first.clone()));
+    assert_eq!(buffer.peek(), Some(&first));
+    assert_eq!(buffer.dequeue(), Some(first.clone()));
+    assert_eq!(buffer.len(), 1);
+    buffer.clear();
+    assert!(buffer.dequeue().is_none());
+    buffer.enqueue(second.clone()).unwrap();
+    assert_eq!(buffer.dequeue(), Some(second));
+}

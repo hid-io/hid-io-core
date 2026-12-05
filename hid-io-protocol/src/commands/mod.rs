@@ -1231,10 +1231,12 @@ pub trait Commands<
                 // Retrieve list of ids
                 let mut ids: Vec<HidIoCommandId, ID> = Vec::new();
                 // Ids are always 16-bit le for this command
-                let mut pos = 0;
-                while pos <= buf.data.len() - 2 {
-                    let slice = &buf.data[pos..pos + 2];
-                    let idnum = u16::from_le_bytes(slice.try_into().unwrap()) as u32;
+                let (entries, remainder) = buf.data.as_slice().as_chunks::<2>();
+                if !remainder.is_empty() {
+                    return Err(CommandError::DataVecTooSmall);
+                }
+                for &entry in entries {
+                    let idnum = u32::from(u16::from_le_bytes(entry));
                     // Make sure this is a valid id
                     let id = match HidIoCommandId::try_from(idnum) {
                         Ok(id) => id,
@@ -1251,7 +1253,6 @@ pub trait Commands<
                     if ids.push(id).is_err() {
                         break;
                     }
-                    pos += 2;
                 }
                 self.h0000_supported_ids_ack(h0000::Ack { ids })
             }
