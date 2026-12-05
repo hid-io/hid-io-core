@@ -522,6 +522,28 @@ fn h0000_supported_ids_test() {
     assert!(process.is_ok(), "process_rx2 => {:?}", process);
 }
 
+#[test]
+fn supported_ids_accepts_empty_and_rejects_malformed_replies() {
+    let mut handler = CommandInterface::<8, 8, 64, 100, 99, 98, 96, 110, 3>::new(&[]).unwrap();
+    let reply = |data: &[u8]| {
+        let mut packet = HidIoPacketBuffer::new();
+        packet.ptype = HidIoPacketType::Ack;
+        packet.id = HidIoCommandId::SupportedIds;
+        packet.data.extend_from_slice(data).unwrap();
+        packet.done = true;
+        packet
+    };
+    handler.h0000_supported_ids_handler(reply(&[])).unwrap();
+    assert!(matches!(
+        handler.h0000_supported_ids_handler(reply(&[0])),
+        Err(CommandError::DataVecTooSmall)
+    ));
+    assert!(matches!(
+        handler.h0000_supported_ids_handler(reply(&[0xfe, 0xff])),
+        Err(CommandError::InvalidId(0xfffe))
+    ));
+}
+
 // Build test entries
 #[derive(Debug)]
 struct H0001TestEntry<'a> {
@@ -1154,4 +1176,298 @@ fn h0051_manufacturing() {
     // Process rx buffer
     let process = intf.process_rx();
     assert!(process.is_ok(), "process_rx2 => {:?}", process);
+}
+
+#[test]
+fn malformed_command_payloads_are_rejected_at_dispatch() {
+    use HidIoCommandId::*;
+    use HidIoPacketType::*;
+    let ids = [
+        GetInfo,
+        FlashMode,
+        PixelSetting,
+        DirectSet,
+        ManufacturingTest,
+        ManufacturingResult,
+        UnicodeText,
+        UnicodeState,
+        TerminalCmd,
+        TerminalOut,
+        OpenUrl,
+    ];
+    let mut handler = CommandInterface::<8, 8, 64, 32, 31, 30, 27, 64, 16>::new(&ids).unwrap();
+    let mut dispatch = |id, ptype, bytes: &[u8]| {
+        handler.rx_message_handling(HidIoPacketBuffer {
+            id,
+            ptype,
+            done: true,
+            data: Vec::from_slice(bytes).unwrap(),
+            ..Default::default()
+        })
+    };
+
+    for (id, kind, bytes) in [
+        (GetInfo, Ack, &[h0001::Property::MajorVersion as u8, 1][..]),
+        (GetInfo, Ack, &[h0001::Property::OsType as u8]),
+        (GetInfo, Nak, &[]),
+        (GetInfo, Data, &[]),
+        (PixelSetting, Data, &[0, 0, 0]),
+        (PixelSetting, NaData, &[]),
+        (DirectSet, Data, &[0]),
+        (DirectSet, NaData, &[]),
+        (ManufacturingTest, Data, &[0, 0, 0]),
+        (ManufacturingResult, Data, &[]),
+    ] {
+        assert!(
+            matches!(dispatch(id, kind, bytes), Err(CommandError::DataVecNoData)),
+            "{id:?} {kind:?}"
+        );
+    }
+
+    for (id, kind) in [
+        (PixelSetting, Data),
+        (PixelSetting, NaData),
+        (ManufacturingTest, Data),
+        (ManufacturingResult, Data),
+    ] {
+        assert!(matches!(
+            dispatch(id, kind, &[0xfe, 0xff, 0, 0]),
+            Err(CommandError::InvalidId(65534))
+        ));
+    }
+
+    for (id, kind) in [(GetInfo, Data), (GetInfo, Ack), (GetInfo, Nak)] {
+        assert!(matches!(
+            dispatch(id, kind, &[0xff]),
+            Err(CommandError::InvalidProperty8(255))
+        ));
+    }
+
+    for (id, kind) in [
+        (UnicodeText, Data),
+        (UnicodeText, NaData),
+        (UnicodeState, Data),
+        (UnicodeState, NaData),
+        (TerminalCmd, Data),
+        (TerminalCmd, NaData),
+        (TerminalOut, Data),
+        (TerminalOut, NaData),
+        (OpenUrl, Data),
+    ] {
+        assert!(matches!(
+            dispatch(id, kind, &[0xff]),
+            Err(CommandError::InvalidUtf8(_))
+        ));
+    }
+
+    assert!(matches!(
+        dispatch(ManufacturingResult, Data, &[0; 32]),
+        Err(CommandError::DataVecTooSmall)
+    ));
+}
+
+#[test]
+fn negative_replies_preserve_the_command_id() {
+    use HidIoCommandId::*;
+    use HidIoPacketType::*;
+    let ids = [
+        SupportedIds,
+        GetInfo,
+        TestPacket,
+        ResetHidIo,
+        FlashMode,
+        UnicodeText,
+        UnicodeState,
+        SleepMode,
+        PixelSetting,
+        DirectSet,
+        OpenUrl,
+        TerminalCmd,
+        TerminalOut,
+    ];
+    let mut handler = CommandInterface::<8, 8, 64, 32, 31, 30, 28, 64, 16>::new(&ids).unwrap();
+    for id in ids {
+        let data: &[u8] = match id {
+            GetInfo => &[h0001::Property::MajorVersion as u8],
+            FlashMode => &[h0016::Error::NotSupported as u8],
+            SleepMode => &[h001a::Error::NotSupported as u8],
+            _ => &[],
+        };
+        let result = handler.rx_message_handling(HidIoPacketBuffer {
+            id,
+            ptype: Nak,
+            data: Vec::from_slice(data).unwrap(),
+            done: true,
+            ..Default::default()
+        });
+        assert!(
+            matches!(result, Err(CommandError::IdNotImplemented(actual, Nak)) if actual == id),
+            "{id:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_unacknowledged_commands_are_rejected() {
+    use HidIoCommandId::*;
+    use HidIoPacketType::*;
+    let ids = [
+        SupportedIds,
+        GetInfo,
+        ResetHidIo,
+        FlashMode,
+        SleepMode,
+        OpenUrl,
+        ManufacturingTest,
+        ManufacturingResult,
+    ];
+    let mut handler = CommandInterface::<8, 8, 64, 32, 31, 30, 28, 64, 16>::new(&ids).unwrap();
+    for id in ids {
+        let result = handler.rx_message_handling(HidIoPacketBuffer {
+            id,
+            ptype: NaData,
+            done: true,
+            ..Default::default()
+        });
+        assert!(
+            matches!(result, Err(CommandError::InvalidPacketBufferType(NaData))),
+            "{id:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn host_macro_round_trip_preserves_failed_ids() {
+    use HidIoCommandId::HostMacro;
+    use HidIoPacketType::{Ack, Data, NaData, Nak};
+    let mut handler =
+        CommandInterface::<8, 8, 64, 32, 31, 30, 28, 64, 4>::new(&[HostMacro]).unwrap();
+    handler.h0019_host_macro(&[0x0102, 0x0304]).unwrap();
+    let mut packet = HidIoPacketBuffer::new();
+    packet
+        .decode_packet(&handler.tx_bytebuf.dequeue().unwrap())
+        .unwrap();
+    assert_eq!(packet.ptype, Data);
+    assert_eq!(packet.data.as_slice(), [2, 1, 4, 3]);
+
+    handler.rx_message_handling(packet).unwrap();
+    let mut reply = HidIoPacketBuffer::new();
+    reply
+        .decode_packet(&handler.tx_bytebuf.dequeue().unwrap())
+        .unwrap();
+    assert_eq!(reply.ptype, Nak);
+    assert_eq!(reply.data.as_slice(), [2, 1, 4, 3]);
+    assert!(matches!(
+        handler.rx_message_handling(reply),
+        Err(CommandError::CallbackFailed)
+    ));
+
+    let packet = |ptype, bytes: &[u8]| HidIoPacketBuffer {
+        id: HostMacro,
+        ptype,
+        data: Vec::from_slice(bytes).unwrap(),
+        done: true,
+        ..Default::default()
+    };
+    handler.rx_message_handling(packet(Data, &[])).unwrap();
+    let mut reply = HidIoPacketBuffer::new();
+    reply
+        .decode_packet(&handler.tx_bytebuf.dequeue().unwrap())
+        .unwrap();
+    assert_eq!(reply.ptype, Ack);
+    assert!(reply.data.is_empty());
+    assert!(matches!(
+        handler.rx_message_handling(reply),
+        Err(CommandError::CallbackFailed)
+    ));
+
+    assert!(matches!(
+        handler.rx_message_handling(packet(Data, &[1])),
+        Err(CommandError::DataVecTooSmall)
+    ));
+    assert!(matches!(
+        handler.rx_message_handling(packet(NaData, &[])),
+        Err(CommandError::InvalidPacketBufferType(NaData))
+    ));
+    assert!(matches!(
+        handler.h0019_host_macro(&[1; 17]),
+        Err(CommandError::DataVecTooSmall)
+    ));
+}
+
+#[test]
+fn default_callbacks_reject_valid_requests_without_application_support() {
+    use HidIoCommandId::*;
+    use HidIoPacketType::*;
+    #[derive(Default)]
+    struct DefaultHandler(Option<HidIoPacketBuffer<64>>);
+    impl Commands<64, 63, 62, 60, 8> for DefaultHandler {
+        fn tx_packetbuffer_send(
+            &mut self,
+            packet: &mut HidIoPacketBuffer<64>,
+        ) -> Result<(), CommandError> {
+            self.0 = Some(packet.clone());
+            Ok(())
+        }
+    }
+
+    let mut handler = DefaultHandler::default();
+    let packet = |id, ptype, data: &[u8]| HidIoPacketBuffer {
+        id,
+        ptype,
+        data: Vec::from_slice(data).unwrap(),
+        done: true,
+        ..Default::default()
+    };
+    for (id, request, ack) in [
+        (SupportedIds, &[][..], &[][..]),
+        (
+            GetInfo,
+            &[h0001::Property::MajorVersion as u8],
+            &[h0001::Property::MajorVersion as u8, 1, 0],
+        ),
+        (TestPacket, b"test", b"test"),
+        (ResetHidIo, &[], &[]),
+        (FlashMode, &[], &[0, 0]),
+        (UnicodeText, b"a", &[]),
+        (UnicodeState, b"a", &[]),
+        (SleepMode, &[], &[]),
+        (PixelSetting, &[1, 0, 0, 0], &[]),
+        (DirectSet, &[0, 0, 42], &[]),
+        (OpenUrl, b"https://example.com", &[]),
+        (TerminalCmd, b"help", &[]),
+        (TerminalOut, b"help", &[]),
+        (ManufacturingTest, &[1, 0, 0, 0], &[]),
+        (ManufacturingResult, &[1, 0, 0, 0, 42], &[]),
+    ] {
+        handler
+            .rx_message_handling(packet(id, Data, request))
+            .unwrap();
+        let reply = handler.0.take().unwrap();
+        assert_eq!(reply.id, id);
+        assert_eq!(reply.ptype, Nak, "{id:?}");
+        assert!(matches!(
+            handler.rx_message_handling(packet(id, Ack, ack)),
+            Err(CommandError::IdNotImplemented(actual, Ack)) if actual == id
+        ));
+        assert!(matches!(
+            handler.rx_message_handling(reply),
+            Err(CommandError::IdNotImplemented(actual, Nak)) if actual == id
+        ));
+    }
+
+    for (id, bytes) in [
+        (TestPacket, &b"test"[..]),
+        (UnicodeText, b"a"),
+        (UnicodeState, b"a"),
+        (PixelSetting, &[1, 0, 0, 0]),
+        (DirectSet, &[0, 0]),
+        (TerminalCmd, b"help"),
+        (TerminalOut, b"help"),
+    ] {
+        assert!(
+            matches!(handler.rx_message_handling(packet(id, NaData, bytes)),
+            Err(CommandError::IdNotImplemented(actual, NaData)) if actual == id)
+        );
+    }
 }

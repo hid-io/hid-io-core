@@ -1510,25 +1510,22 @@ impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
         params: keyboard_capnp::keyboard::SubscribeParams,
         mut results: keyboard_capnp::keyboard::SubscribeResults,
     ) -> Promise<(), Error> {
-        // First check to make sure we're actually trying to subscribe to something
-        let _options = match pry!(params.get()).get_options() {
-            Ok(options) => {
-                if options.len() == 0 {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: "No subscription options specified".to_string(),
-                    });
-                }
-                // TODO Store/Setup options for KeyboardSubscriberHandle
-                options
+        let options = pry!(pry!(params.get()).get_options());
+        let mut filter = KeyboardSignalFilter::default();
+        for option in options.iter() {
+            let kind = match option.get_type() {
+                Ok(kind) => kind,
+                Err(error) => return Promise::err(Error::failed(error.to_string())),
+            };
+            if !filter.add(kind) {
+                return Promise::err(Error::failed(format!(
+                    "Unsupported keyboard subscription: {kind:?}"
+                )));
             }
-            Err(e) => {
-                return Promise::err(capnp::Error {
-                    kind: ::capnp::ErrorKind::Failed,
-                    description: format!("Error reading subscription options: {e}"),
-                });
-            }
-        };
+        }
+        if !filter.cli && !filter.manufacturing {
+            return Promise::err(Error::failed("No subscription options specified".into()));
+        }
 
         let sid = self.subscriptions.read().unwrap().keyboard_node_next_id;
         info!("Adding KeyboardNode watcher sid:{} uid:{}", sid, self.uid);
@@ -1543,6 +1540,7 @@ impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
                 KeyboardSubscriberHandle {
                     client,
                     receiver: Some(self.mailbox.sender.subscribe()),
+                    filter,
                     _auth: self.auth,
                     _node: self.node.clone(),
                     uid: self.uid,
@@ -1564,9 +1562,38 @@ impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct KeyboardSignalFilter {
+    cli: bool,
+    manufacturing: bool,
+}
+
+impl KeyboardSignalFilter {
+    fn add(&mut self, option: keyboard_capnp::keyboard::SubscriptionOptionType) -> bool {
+        use keyboard_capnp::keyboard::SubscriptionOptionType::*;
+        match option {
+            CliOutput => self.cli = true,
+            ManufacturingResult => self.manufacturing = true,
+            _ => return false,
+        }
+        true
+    }
+
+    fn accepts(self, id: HidIoCommandId, kind: HidIoPacketType) -> bool {
+        match (id, kind) {
+            (HidIoCommandId::TerminalOut, HidIoPacketType::Data | HidIoPacketType::NaData) => {
+                self.cli
+            }
+            (HidIoCommandId::ManufacturingResult, HidIoPacketType::Data) => self.manufacturing,
+            _ => false,
+        }
+    }
+}
+
 struct KeyboardSubscriberHandle {
     client: keyboard_capnp::keyboard::subscriber::Client,
     receiver: Option<tokio::sync::broadcast::Receiver<mailbox::Message>>,
+    filter: KeyboardSignalFilter,
     _auth: AuthLevel,
     _node: Endpoint,
     uid: u64,
@@ -2211,8 +2238,14 @@ async fn server_subscriptions_keyboard(
             .keyboard_node
             .subscribers
             .get_mut(&last_keyboard_next_id)
-            .and_then(|subscriber| Some((subscriber.uid, subscriber.receiver.take()?)));
-        let Some((uid, receiver)) = setup else {
+            .and_then(|subscriber| {
+                Some((
+                    subscriber.uid,
+                    subscriber.receiver.take()?,
+                    subscriber.filter,
+                ))
+            });
+        let Some((uid, receiver, filter)) = setup else {
             last_keyboard_next_id += 1;
             continue;
         };
@@ -2233,20 +2266,7 @@ async fn server_subscriptions_keyboard(
                     .filter(|msg| msg.src == mailbox::Address::DeviceHidio { uid });
             }
 
-            // TODO Handle filtering based on what has been registered
-            // Filters
-            //  cli output
-            //  host macro (TODO)
-            //  kll trigger (TODO)
-            //  layer (TODO)
-            let mut stream = stream.filter(|msg| {
-                (msg.data.ptype == HidIoPacketType::Data
-                    || msg.data.ptype == HidIoPacketType::NaData)
-                    && (msg.data.id == HidIoCommandId::TerminalOut
-                        || msg.data.id == HidIoCommandId::KllState
-                        || msg.data.id == HidIoCommandId::HostMacro
-                        || msg.data.id == HidIoCommandId::ManufacturingResult)
-            });
+            let mut stream = stream.filter(|msg| filter.accepts(msg.data.id, msg.data.ptype));
 
             // Handle stream
             while let Some(msg) = stream.next().await {
@@ -2372,10 +2392,9 @@ async fn server_subscriptions_keyboard(
                     request,
                 };
 
-                // Process incoming message
-                // TODO(HaaTa): Determine the best way to return some sort of error (capnp) if this fails
-                if let Err(err) = intf.rx_message_handling(msg.data) {
-                    error!("rx_message_handling failed!: {:?}", err);
+                if let Err(error) = intf.rx_message_handling(msg.data) {
+                    warn!("Dropping invalid keyboard notification: {error:?}");
+                    continue;
                 }
 
                 // Block on each send, drop subscription on failure
@@ -2739,3 +2758,27 @@ pub async fn initialize(mailbox: mailbox::Mailbox) {
 
 #[cfg(not(feature = "api"))]
 pub async fn initialize(_mailbox: mailbox::Mailbox) {}
+
+#[cfg(test)]
+mod keyboard_filter_tests {
+    use super::*;
+    use keyboard_capnp::keyboard::SubscriptionOptionType::*;
+
+    #[test]
+    fn keyboard_callbacks_only_get_subscribed_decodable_signals() {
+        let mut filter = KeyboardSignalFilter::default();
+        assert!(!filter.accepts(HidIoCommandId::TerminalOut, HidIoPacketType::Data));
+        for unsupported in [HostMacro, Layer, KllTrigger, KllTriggerDisable] {
+            assert!(!filter.add(unsupported));
+        }
+        assert!(filter.add(CliOutput));
+        for kind in [HidIoPacketType::Data, HidIoPacketType::NaData] {
+            assert!(filter.accepts(HidIoCommandId::TerminalOut, kind));
+        }
+        assert!(!filter.accepts(HidIoCommandId::TerminalOut, HidIoPacketType::Ack));
+        assert!(!filter.accepts(HidIoCommandId::ManufacturingResult, HidIoPacketType::Data));
+        assert!(filter.add(ManufacturingResult));
+        assert!(filter.accepts(HidIoCommandId::ManufacturingResult, HidIoPacketType::Data));
+        assert!(!filter.accepts(HidIoCommandId::ManufacturingResult, HidIoPacketType::NaData));
+    }
+}

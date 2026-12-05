@@ -301,3 +301,18 @@ fn hid_vec2bitmask2vec_test() {
         inputvec, new_vec,
     );
 }
+
+#[test]
+fn padded_report_with_incomplete_command_id_is_rejected() {
+    let mut buffer = HidIoPacketBuffer::<64>::new();
+    for (header, advertised_len) in [(0, 0), (0, 1), (8, 3)] {
+        let mut report = [0; 64];
+        report[0] = header;
+        report[1] = advertised_len;
+        assert!(matches!(
+            buffer.decode_packet(&report),
+            Err(HidIoParseError::NotEnoughPossibleBytesPacketId { len, .. }) if len == u32::from(advertised_len)
+        ));
+        assert!(!buffer.done);
+    }
+}

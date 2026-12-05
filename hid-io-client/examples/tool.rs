@@ -25,10 +25,43 @@ use clap::{arg, Arg, Command};
 use hid_io_client::built_info;
 use hid_io_client::capnp;
 use hid_io_client::common_capnp::NodeType;
-use hid_io_client::hidio_capnp;
 use hid_io_client::setup_logging_lite;
+use hid_io_client::{hidio_capnp, keyboard_capnp};
 use rand::Rng;
 use std::io::Write;
+
+struct ManufacturingSubscriber {
+    command: u16,
+    argument: u16,
+    result: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
+}
+
+impl keyboard_capnp::keyboard::subscriber::Server for ManufacturingSubscriber {
+    fn update(
+        &mut self,
+        params: keyboard_capnp::keyboard::subscriber::UpdateParams,
+        _: keyboard_capnp::keyboard::subscriber::UpdateResults,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let result = (|| {
+            use keyboard_capnp::keyboard::signal::data::Which;
+            let signal = params.get()?.get_signal()?.get_data().which()?;
+            if let Which::Manufacturing(result) = signal {
+                let result = result?;
+                if result.get_cmd()? as u16 + 1 == self.command && result.get_arg() == self.argument
+                {
+                    if let Some(sender) = self.result.take() {
+                        let _ = sender.send(result.get_data()?.iter().collect());
+                    }
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => capnp::capability::Promise::ok(()),
+            Err(error) => capnp::capability::Promise::err(error),
+        }
+    }
+}
 
 #[tokio::main]
 pub async fn main() -> Result<(), capnp::Error> {
@@ -83,7 +116,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                         .long("cmd")
                         .takes_value(true)
                         .required(true)
-                        .help("Manufacturing command id (16-int integer)"),
+                        .help("Manufacturing command ID (16-bit integer)"),
                 )
                 .arg(
                     Arg::new("arg")
@@ -91,8 +124,9 @@ async fn try_main() -> Result<(), capnp::Error> {
                         .long("arg")
                         .takes_value(true)
                         .required(true)
-                        .help("Manufacturing command arg (16-int integer)"),
-                ),
+                        .help("Manufacturing command arg (16-bit integer)"),
+                )
+                .arg(Arg::new("wait").long("wait").takes_value(true).help("Seconds to wait for the matching manufacturing result")),
         )
         .subcommand(
             Command::new("pixel")
@@ -303,17 +337,21 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                // TODO Fully implement flash mode sequence
-                if flash_mode_resp
-                    .get()
-                    .unwrap()
-                    .get_status()
-                    .unwrap()
-                    .has_success()
-                {
-                    println!("Flash mode set");
+                use hidio_capnp::node::flash_mode_status::Which;
+                match flash_mode_resp.get()?.get_status()?.which()? {
+                    Which::Success(success) => {
+                        let scan_code = success?.get_scan_code();
+                        println!(
+                            "Flash mode requested. Device confirmation scan code: {scan_code}"
+                        );
+                    }
+                    Which::Error(error) => {
+                        let reason = error?.get_reason()?;
+                        return Err(capnp::Error::failed(format!(
+                            "Device rejected flash mode: {reason:?}"
+                        )));
+                    }
                 }
-                // TODO Implement errors
             }
         }
         Some(("ids", _)) => {
@@ -364,21 +402,20 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                // TODO Fully implement info response
-                let info = info_resp.get().unwrap().get_info().unwrap();
+                let info = info_resp.get()?.get_info()?;
                 println!(
                     "Version:          {}.{}.{}",
                     info.get_hidio_major_version(),
                     info.get_hidio_minor_version(),
                     info.get_hidio_patch_version()
                 );
-                println!("Device Name:      {}", info.get_device_name().unwrap());
-                println!("Device Vendor:    {}", info.get_device_vendor().unwrap());
-                println!("Device Serial:    {}", info.get_device_serial().unwrap());
-                println!("Device Version:   {}", info.get_device_version().unwrap());
-                println!("Device MCU:       {}", info.get_device_mcu().unwrap());
-                println!("Firmware Name:    {}", info.get_firmware_name().unwrap());
-                println!("Firmware Version: {}", info.get_firmware_version().unwrap());
+                println!("Device Name:      {}", info.get_device_name()?);
+                println!("Device Vendor:    {}", info.get_device_vendor()?);
+                println!("Device Serial:    {}", info.get_device_serial()?);
+                println!("Device Version:   {}", info.get_device_version()?);
+                println!("Device MCU:       {}", info.get_device_mcu()?);
+                println!("Firmware Name:    {}", info.get_firmware_name()?);
+                println!("Firmware Version: {}", info.get_firmware_version()?);
             }
         }
         Some(("manufacturing", submatches)) => {
@@ -389,8 +426,31 @@ async fn try_main() -> Result<(), capnp::Error> {
                 let node = node?;
 
                 // Retrieve arguments
-                let cmd: u16 = submatches.value_of("cmd").unwrap().parse().unwrap();
-                let arg: u16 = submatches.value_of("arg").unwrap().parse().unwrap();
+                let cmd = submatches
+                    .value_of_t::<u16>("cmd")
+                    .map_err(|error| capnp::Error::failed(error.to_string()))?;
+                let arg = submatches
+                    .value_of_t::<u16>("arg")
+                    .map_err(|error| capnp::Error::failed(error.to_string()))?;
+                let subscription = if submatches.is_present("wait") {
+                    let seconds = submatches
+                        .value_of_t::<u64>("wait")
+                        .map_err(|error| capnp::Error::failed(error.to_string()))?;
+                    let (sender, receiver) = tokio::sync::oneshot::channel();
+                    let mut request = node.subscribe_request();
+                    let mut params = request.get();
+                    params.set_subscriber(capnp_rpc::new_client(ManufacturingSubscriber {
+                        command: cmd,
+                        argument: arg,
+                        result: Some(sender),
+                    }));
+                    params.init_options(1).get(0).set_type(
+                        keyboard_capnp::keyboard::SubscriptionOptionType::ManufacturingResult,
+                    );
+                    Some((request.send().promise.await?, receiver, seconds))
+                } else {
+                    None
+                };
 
                 let manufacturing_test_resp = {
                     // Cast/transform keyboard node to a hidio node
@@ -479,16 +539,25 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                if manufacturing_test_resp
-                    .get()
-                    .unwrap()
-                    .get_status()
-                    .unwrap()
-                    .has_success()
-                {
-                    println!("Manufacturing Test set: {}:{}", cmd, arg);
-                } else {
-                    println!("NAK: Manufacturing Test set: {}:{} - FAILED", cmd, arg);
+                if !manufacturing_test_resp.get()?.get_status()?.has_success() {
+                    return Err(capnp::Error::failed(format!(
+                        "Device rejected manufacturing command {cmd}:{arg}"
+                    )));
+                }
+                println!("Manufacturing test set: {cmd}:{arg}");
+                if let Some((_subscription, receiver, seconds)) = subscription {
+                    let data =
+                        tokio::time::timeout(std::time::Duration::from_secs(seconds), receiver)
+                            .await
+                            .map_err(|_| {
+                                capnp::Error::failed(format!(
+                                    "No manufacturing result for {cmd}:{arg} within {seconds}s"
+                                ))
+                            })?
+                            .map_err(|_| {
+                                capnp::Error::failed("Manufacturing subscription closed".into())
+                            })?;
+                    println!("Manufacturing result {cmd}:{arg}: {data:02x?}");
                 }
             }
         }
@@ -526,7 +595,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                                             Some(("enable-start", _)) => {
                                                 hidio_capnp::node::pixel_setting::ControlArg::EnableStart
                                             }
-                                            _ => todo!(),
+                                            _ => return Err(capnp::Error::failed("Unsupported pixel subcommand".into())),
                                         };
                                     request.get().get_command().unwrap().set_control(arg);
                                     hidio_capnp::node::pixel_setting::Command::Control
@@ -536,7 +605,11 @@ async fn try_main() -> Result<(), capnp::Error> {
                                         Some(("next-frame", _)) => {
                                             hidio_capnp::node::pixel_setting::FrameArg::NextFrame
                                         }
-                                        _ => todo!(),
+                                        _ => {
+                                            return Err(capnp::Error::failed(
+                                                "Unsupported pixel subcommand".into(),
+                                            ))
+                                        }
                                     };
                                     request.get().get_command().unwrap().set_frame(arg);
                                     hidio_capnp::node::pixel_setting::Command::Frame
@@ -549,12 +622,20 @@ async fn try_main() -> Result<(), capnp::Error> {
                                         Some(("soft-reset", _)) => {
                                             hidio_capnp::node::pixel_setting::ResetArg::SoftReset
                                         }
-                                        _ => todo!(),
+                                        _ => {
+                                            return Err(capnp::Error::failed(
+                                                "Unsupported pixel subcommand".into(),
+                                            ))
+                                        }
                                     };
                                     request.get().get_command().unwrap().set_reset(arg);
                                     hidio_capnp::node::pixel_setting::Command::Reset
                                 }
-                                _ => todo!(),
+                                _ => {
+                                    return Err(capnp::Error::failed(
+                                        "Unsupported pixel subcommand".into(),
+                                    ))
+                                }
                             };
                             request.get().get_command().unwrap().set_command(command);
 
@@ -643,7 +724,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 }
-                _ => todo!(),
+                _ => return Err(capnp::Error::failed("Unsupported pixel subcommand".into())),
             }
         }
         Some(("sleep", _)) => {
@@ -667,16 +748,10 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                // TODO Fully implement flash mode sequence
-                if sleep_mode_resp
-                    .get()
-                    .unwrap()
-                    .get_status()
-                    .unwrap()
-                    .has_success()
-                {
-                    println!("Sleep mode set");
+                if !sleep_mode_resp.get()?.get_status()?.has_success() {
+                    return Err(capnp::Error::failed("Device rejected sleep mode".into()));
                 }
+                println!("Sleep mode set");
             }
         }
         Some(("test", submatches)) => {
@@ -709,12 +784,11 @@ async fn try_main() -> Result<(), capnp::Error> {
                 println!("Recv: {:?}", data_ack);
                 println!("Sent (str): '{}'", String::from_utf8_lossy(data_cmd));
                 println!("Recv (str): '{}'", String::from_utf8_lossy(data_ack));
-                assert_eq!(data_cmd, data_ack, "Sent does not equal received!");
-
-                // Wait for any Manufacturing Test Data packets
-                // TODO - Only wait if argument is set
-                // - Build subscription for Manufacturing Test Data packets
-                // - Wait for Manufacturing Test Data packets
+                if data_cmd != data_ack {
+                    return Err(capnp::Error::failed(
+                        "Device echo differed from the request".into(),
+                    ));
+                }
             }
         }
         _ => {
@@ -723,4 +797,45 @@ async fn try_main() -> Result<(), capnp::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyboard_capnp::keyboard::signal::manufacturing_result::Command;
+
+    #[tokio::test]
+    async fn subscriber_only_delivers_matching_result() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (sender, mut receiver) = tokio::sync::oneshot::channel();
+                let subscriber: keyboard_capnp::keyboard::subscriber::Client =
+                    capnp_rpc::new_client(ManufacturingSubscriber {
+                        command: 3,
+                        argument: 2,
+                        result: Some(sender),
+                    });
+
+                for (command, argument) in [
+                    (Command::LedTestSequence, 2),
+                    (Command::HallEffectSensorTest, 1),
+                    (Command::HallEffectSensorTest, 2),
+                ] {
+                    let mut request = subscriber.update_request();
+                    let mut result = request.get().init_signal().init_data().init_manufacturing();
+                    result.set_cmd(command);
+                    result.set_arg(argument);
+                    result.init_data(1).set(0, 42);
+                    request.send().promise.await.unwrap();
+                    if command != Command::HallEffectSensorTest || argument != 2 {
+                        assert!(matches!(
+                            receiver.try_recv(),
+                            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                        ));
+                    }
+                }
+                assert_eq!(receiver.await.unwrap(), [42]);
+            })
+            .await;
+    }
 }

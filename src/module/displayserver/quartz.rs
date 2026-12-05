@@ -21,6 +21,16 @@ use core_graphics::event::CGEvent;
 use core_graphics::event_source::CGEventSource;
 use core_graphics::event_source::CGEventSourceStateID::HIDSystemState;
 
+use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+use core_foundation::string::{CFString, CFStringRef};
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn TISCopyCurrentKeyboardInputSource() -> CFTypeRef;
+    fn TISGetInputSourceProperty(source: CFTypeRef, key: CFStringRef) -> CFTypeRef;
+    static kTISPropertyInputSourceID: CFStringRef;
+}
+
 use crate::module::displayserver::{DisplayOutput, DisplayOutputError};
 
 #[allow(dead_code)]
@@ -87,8 +97,22 @@ impl Drop for QuartzConnection {
 
 impl DisplayOutput for QuartzConnection {
     fn get_layout(&self) -> Result<String, DisplayOutputError> {
-        warn!("Unimplemented");
-        Err(DisplayOutputError::Unimplemented)
+        // The Copy function gives us ownership. Retain the ID before releasing
+        // the source because GetInputSourceProperty returns a borrowed value.
+        unsafe {
+            let source = TISCopyCurrentKeyboardInputSource();
+            if source.is_null() {
+                return Err(DisplayOutputError::General(
+                    "No active macOS input source".into(),
+                ));
+            }
+            let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+            let id = (!id.is_null()).then(|| CFString::wrap_under_get_rule(id.cast()));
+            CFRelease(source);
+            id.map(|value| value.to_string()).ok_or_else(|| {
+                DisplayOutputError::General("Active input source has no identifier".into())
+            })
+        }
     }
 
     fn set_layout(&self, _layout: &str) -> Result<(), DisplayOutputError> {

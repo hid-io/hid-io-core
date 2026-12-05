@@ -1149,6 +1149,7 @@ pub trait Commands<
             HidIoCommandId::FlashMode => self.h0016_flashmode_handler(buf),
             HidIoCommandId::UnicodeText => self.h0017_unicodetext_handler(buf),
             HidIoCommandId::UnicodeState => self.h0018_unicodestate_handler(buf),
+            HidIoCommandId::HostMacro => self.h0019_host_macro_handler(buf),
             HidIoCommandId::SleepMode => self.h001a_sleepmode_handler(buf),
             HidIoCommandId::PixelSetting => self.h0021_pixelsetting_handler(buf),
             HidIoCommandId::DirectSet => self.h0026_directset_handler(buf),
@@ -1231,10 +1232,12 @@ pub trait Commands<
                 // Retrieve list of ids
                 let mut ids: Vec<HidIoCommandId, ID> = Vec::new();
                 // Ids are always 16-bit le for this command
-                let mut pos = 0;
-                while pos <= buf.data.len() - 2 {
-                    let slice = &buf.data[pos..pos + 2];
-                    let idnum = u16::from_le_bytes(slice.try_into().unwrap()) as u32;
+                let (entries, remainder) = buf.data.as_slice().as_chunks::<2>();
+                if !remainder.is_empty() {
+                    return Err(CommandError::DataVecTooSmall);
+                }
+                for &entry in entries {
+                    let idnum = u32::from(u16::from_le_bytes(entry));
                     // Make sure this is a valid id
                     let id = match HidIoCommandId::try_from(idnum) {
                         Ok(id) => id,
@@ -1251,7 +1254,6 @@ pub trait Commands<
                     if ids.push(id).is_err() {
                         break;
                     }
-                    pos += 2;
                 }
                 self.h0000_supported_ids_ack(h0000::Ack { ids })
             }
@@ -1399,11 +1401,12 @@ pub trait Commands<
                     | h0001::Property::MinorVersion
                     | h0001::Property::PatchVersion => {
                         // Convert from le bytes
-                        ack.number = u16::from_le_bytes(buf.data[1..3].try_into().unwrap());
+                        let bytes = buf.data.get(1..3).ok_or(CommandError::DataVecNoData)?;
+                        ack.number = u16::from_le_bytes([bytes[0], bytes[1]]);
                     }
                     // Handle 8-bit os type
                     h0001::Property::OsType => {
-                        let typenum = buf.data[1];
+                        let typenum = *buf.data.get(1).ok_or(CommandError::DataVecNoData)?;
                         ack.os = match h0001::OsType::try_from(typenum) {
                             Ok(ostype) => ostype,
                             Err(_) => {
@@ -1840,6 +1843,70 @@ pub trait Commands<
         }
     }
 
+    /// Send a list of host macro IDs as little-endian 16-bit values.
+    fn h0019_host_macro(&mut self, ids: &[u16]) -> Result<(), CommandError> {
+        self.h0019_host_macro_send(HidIoPacketType::Data, ids)
+    }
+
+    fn h0019_host_macro_send(
+        &mut self,
+        ptype: HidIoPacketType,
+        ids: &[u16],
+    ) -> Result<(), CommandError> {
+        let mut packet = HidIoPacketBuffer {
+            id: HidIoCommandId::HostMacro,
+            ptype,
+            max_len: self.default_packet_chunk(),
+            ..Default::default()
+        };
+        for id in ids {
+            if !packet.append_payload(&id.to_le_bytes()) {
+                return Err(CommandError::DataVecTooSmall);
+            }
+        }
+        packet.done = true;
+        self.tx_packetbuffer_send(&mut packet)
+    }
+
+    /// Return success only for a macro handled by the application.
+    fn h0019_host_macro_trigger(&mut self, _id: u16) -> Result<(), CommandError> {
+        Err(CommandError::CallbackFailed)
+    }
+
+    /// Receive a reply. An empty list indicates an ACK.
+    fn h0019_host_macro_reply(&mut self, _failed_ids: &[u16]) -> Result<(), CommandError> {
+        Err(CommandError::CallbackFailed)
+    }
+
+    fn h0019_host_macro_handler(&mut self, buf: HidIoPacketBuffer<H>) -> Result<(), CommandError> {
+        match buf.ptype {
+            HidIoPacketType::Data | HidIoPacketType::Nak if buf.data.len() % 2 == 0 => {
+                let mut failed_ids = Vec::<u16, H>::new();
+                for &bytes in buf.data.as_chunks::<2>().0 {
+                    let id = u16::from_le_bytes(bytes);
+                    if (buf.ptype == HidIoPacketType::Nak
+                        || self.h0019_host_macro_trigger(id).is_err())
+                        && failed_ids.push(id).is_err()
+                    {
+                        return Err(CommandError::DataVecTooSmall);
+                    }
+                }
+                if buf.ptype == HidIoPacketType::Nak {
+                    self.h0019_host_macro_reply(&failed_ids)
+                } else if failed_ids.is_empty() {
+                    self.empty_ack(buf.id)
+                } else {
+                    self.h0019_host_macro_send(HidIoPacketType::Nak, &failed_ids)
+                }
+            }
+            HidIoPacketType::Ack if buf.data.is_empty() => self.h0019_host_macro_reply(&[]),
+            HidIoPacketType::Data | HidIoPacketType::Nak | HidIoPacketType::Ack => {
+                Err(CommandError::DataVecTooSmall)
+            }
+            _ => Err(CommandError::InvalidPacketBufferType(buf.ptype)),
+        }
+    }
+
     fn h001a_sleepmode(&mut self, _data: h001a::Cmd) -> Result<(), CommandError> {
         self.tx_packetbuffer_send(&mut HidIoPacketBuffer {
             // Test packet id
@@ -2026,15 +2093,21 @@ pub trait Commands<
         &mut self,
         buf: HidIoPacketBuffer<H>,
     ) -> Result<(), CommandError> {
+        if matches!(buf.ptype, HidIoPacketType::Data | HidIoPacketType::NaData)
+            && buf.data.len() < 4
+        {
+            return Err(CommandError::DataVecNoData);
+        }
         // Handle packet type
         match buf.ptype {
             HidIoPacketType::Data => {
                 // Copy data into struct
                 let cmd = h0021::Cmd {
-                    command: h0021::Command::try_from(u16::from_le_bytes(
-                        buf.data[0..2].try_into().unwrap(),
-                    ))
-                    .unwrap(),
+                    command: h0021::Command::try_from(u16::from_le_bytes([
+                        buf.data[0],
+                        buf.data[1],
+                    ]))
+                    .map_err(|error| CommandError::InvalidId(error.number.into()))?,
                     argument: h0021::Argument {
                         raw: u16::from_le_bytes(buf.data[2..4].try_into().unwrap()),
                     },
@@ -2048,10 +2121,11 @@ pub trait Commands<
             HidIoPacketType::NaData => {
                 // Copy data into struct
                 let cmd = h0021::Cmd {
-                    command: h0021::Command::try_from(u16::from_le_bytes(
-                        buf.data[0..2].try_into().unwrap(),
-                    ))
-                    .unwrap(),
+                    command: h0021::Command::try_from(u16::from_le_bytes([
+                        buf.data[0],
+                        buf.data[1],
+                    ]))
+                    .map_err(|error| CommandError::InvalidId(error.number.into()))?,
                     argument: h0021::Argument {
                         raw: u16::from_le_bytes(buf.data[2..4].try_into().unwrap()),
                     },
@@ -2114,6 +2188,11 @@ pub trait Commands<
         ))
     }
     fn h0026_directset_handler(&mut self, buf: HidIoPacketBuffer<H>) -> Result<(), CommandError> {
+        if matches!(buf.ptype, HidIoPacketType::Data | HidIoPacketType::NaData)
+            && buf.data.len() < 2
+        {
+            return Err(CommandError::DataVecNoData);
+        }
         // Handle packet type
         match buf.ptype {
             HidIoPacketType::Data => {
@@ -2448,10 +2527,9 @@ pub trait Commands<
                 }
 
                 // Retrieve fields
-                let command = h0050::Command::try_from(u16::from_le_bytes(
-                    buf.data[0..2].try_into().unwrap(),
-                ))
-                .unwrap();
+                let command =
+                    h0050::Command::try_from(u16::from_le_bytes([buf.data[0], buf.data[1]]))
+                        .map_err(|error| CommandError::InvalidId(error.number.into()))?;
                 let argument = h0050::Argument {
                     raw: u16::from_le_bytes(buf.data[2..4].try_into().unwrap()),
                 };
@@ -2525,18 +2603,14 @@ pub trait Commands<
                 }
 
                 // Retrieve fields
-                let command = h0051::Command::try_from(u16::from_le_bytes(
-                    buf.data[0..2].try_into().unwrap(),
-                ))
-                .unwrap();
+                let command =
+                    h0051::Command::try_from(u16::from_le_bytes([buf.data[0], buf.data[1]]))
+                        .map_err(|error| CommandError::InvalidId(error.number.into()))?;
                 let argument = h0051::Argument {
                     raw: u16::from_le_bytes(buf.data[2..4].try_into().unwrap()),
                 };
-                let data: Vec<u8, HSUB4> = if buf.data.len() > 4 {
-                    Vec::from_slice(&buf.data[4..]).unwrap()
-                } else {
-                    Vec::new()
-                };
+                let data =
+                    Vec::from_slice(&buf.data[4..]).map_err(|_| CommandError::DataVecTooSmall)?;
 
                 match self.h0051_manufacturingres_cmd(h0051::Cmd {
                     command,

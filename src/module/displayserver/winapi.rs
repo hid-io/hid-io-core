@@ -71,30 +71,25 @@ impl DisplayConnection {
     /// Used for Unicode in this module, but can be used for normal virtual keycodes and scancodes
     /// as well.
     fn keyboard_event(&self, flags: u32, vk: u16, scan: u16) {
-        let mut event = winuser::INPUT {
-            type_: winuser::INPUT_KEYBOARD,
-            u: unsafe {
-                std::mem::transmute_copy(&winuser::KEYBDINPUT {
-                    wVk: vk,     // Virtual-Key Code (must be 0 when sending Unicode)
-                    wScan: scan, // Hardware scancode (set to utf16 value when Unicode, must send surrogate pairs separately if larger than u16)
-                    dwFlags: flags,
-                    // KEYEVENTF_EXTENDEDKEY
-                    // KEYEVENTF_KEYUP
-                    // KEYEVENTF_SCANCODE
-                    // KEYEVENTF_UNICODE
-                    // Unset
-                    time: 0,        // TODO Can we manipulate this for lower latency?
-                    dwExtraInfo: 0, // ???
-                })
-            },
+        // The union storage must be initialized before assigning its keyboard member.
+        let mut event: winuser::INPUT = unsafe { std::mem::zeroed() };
+        event.type_ = winuser::INPUT_KEYBOARD;
+        let sent = unsafe {
+            *event.u.ki_mut() = winuser::KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0, // Let Windows timestamp the event.
+                dwExtraInfo: 0,
+            };
+            winuser::SendInput(1, &mut event, size_of::<winuser::INPUT>() as c_int)
         };
-        unsafe {
-            winuser::SendInput(
-                1,
-                &mut event as winuser::LPINPUT,
-                size_of::<winuser::INPUT>() as c_int,
-            )
-        };
+        if sent != 1 {
+            warn!(
+                "Windows rejected keyboard input: {}",
+                std::io::Error::last_os_error()
+            );
+        }
     }
 
     #[allow(dead_code)]
@@ -148,7 +143,12 @@ impl DisplayOutput for DisplayConnection {
         let result = Command::new("powershell")
             .args(["-Command", "Get-WinUserLanguageList"])
             .output()
-            .expect("Failed to exec");
+            .map_err(DisplayOutputError::Format)?;
+        if !result.status.success() {
+            return Err(DisplayOutputError::General(
+                "Could not read the Windows input language list".into(),
+            ));
+        }
         let output = String::from_utf8_lossy(&result.stdout);
         let mut map = output
             .lines()
@@ -163,18 +163,19 @@ impl DisplayOutput for DisplayConnection {
     }
 
     fn set_layout(&self, layout: &str) -> Result<(), DisplayOutputError> {
-        match Command::new("powershell")
+        let result = Command::new("powershell")
             .args([
+                "-NoProfile",
                 "-Command",
-                &format!("Set-WinUserLanguageList -Force '{}'", &layout),
+                "Set-WinUserLanguageList -Force -LanguageList $env:HIDIO_LANGUAGE_TAG",
             ])
+            .env("HIDIO_LANGUAGE_TAG", layout)
             .output()
-        {
-            Ok(_) => Ok(()),
-            Err(_e) => {
-                error!("Could not set language");
-                Err(DisplayOutputError::SetLayoutFailed(layout.to_string()))
-            }
+            .map_err(DisplayOutputError::Format)?;
+        if result.status.success() {
+            Ok(())
+        } else {
+            Err(DisplayOutputError::SetLayoutFailed(layout.to_owned()))
         }
     }
 

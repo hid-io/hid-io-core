@@ -346,7 +346,9 @@ impl Mailbox {
                     std::thread::yield_now();
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_skipped)) => {} // TODO (HaaTa): Should probably warn if lagging
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    warn!("ACK waiter skipped {skipped} mailbox messages");
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     // Channel has closed, this is very bad
                     return Err(CommandError::TxBufferSendFailed);
@@ -450,7 +452,9 @@ impl Mailbox {
                     std::thread::yield_now();
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_skipped)) => {} // TODO (HaaTa): Should probably warn if lagging
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    warn!("ACK waiter skipped {skipped} mailbox messages");
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     // Channel has closed, this is very bad
                     return Err(AckWaitError::ChannelClosed);
