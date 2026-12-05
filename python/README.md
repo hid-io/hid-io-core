@@ -1,70 +1,25 @@
-# hidio core Client Python Library
-HID-IO Core Client Side Library for Python
+# HID-IO Python client
 
-[![Linux Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20Linux/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
-[![macOS Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20macOS/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
-[![Windows Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20Windows/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
+The asyncio client supports TLS sessions, daemon discovery, basic and admin
+authentication, subscriptions, and optical queries on compatible devices.
 
-[![Visit our IRC channel](https://kiwiirc.com/buttons/irc.freenode.net/hid-io.png)](https://kiwiirc.com/client/irc.freenode.net/#hid-io)
-
-## Getting
-
-```bash
-pip install hidiocore
+```sh
+python -m pip install .
+python examples/info.py
+python examples/optical.py <serial>
 ```
 
+The examples use a localhost daemon and its basic authentication key.
+Use `async with capnp.kj_loop()` around `HidIoClient.session()`.
+The reconnecting `connect()` method owns its KJ loop until `disconnect()`.
+Modern pycapnp requests are awaited directly. `nodes()` returns the node
+The optical example uses the daemon admin key because terminal commands
+require secure authorization.
+sequence.
 
-## Overview
+The daemon uses an ephemeral self-signed certificate. The client accepts
+it by default only for loopback. Remote connections need a verifying TLS
+context and an explicit local authentication key path.
 
-This is a convenience Python library for the HID-IO daemon which handles automatic reconnection if the server goes down for any reason.
-The library also handles the HID-IO authentication procedure (key negotiation and TLS wrapping).
-
-
-## Usage
-
-```python
-import asyncio
-import sys
-
-import hidiocore.client
-
-# Optional callbacks
-class MyHidIoClient(hidiocore.client.HidIoClient):
-    async def on_connect(self, cap):
-        print("Connected!")
-        print("Connected API Call", await cap.alive().a_wait())
-
-
-    async def on_disconnect(self):
-        print("Disconnected!")
-
-
-async def main():
-    client = MyHidIoClient('Python example.py')
-    # Connect the client to the server using a background task
-    # This will automatically reconnect
-    tasks = [asyncio.gather(*[client.connect(auth=hidiocore.client.HidIoClient.AUTH_BASIC)], return_exceptions=True)]
-    while client.retry_connection_status():
-        if client.capability_hidioserver():
-            try:
-                print("API Call", await asyncio.wait_for(
-                    client.capability_hidioserver().alive().a_wait(),
-                    timeout=2.0
-                ))
-                print("API Call", await asyncio.wait_for(
-                    client.capability_authenticated().nodes().a_wait(),
-                    timeout=2.0
-                ))
-            except asyncio.TimeoutError:
-                print("Alive timeout.")
-                continue
-        await asyncio.sleep(5)
-
-
-try:
-    loop = asyncio.get_event_loop()
-    loop.run_until_complete(main())
-except KeyboardInterrupt:
-    print("Ctrl+C detected, exiting...")
-    sys.exit(1)
-```
+Run tests with `python -m pytest`. Set `HIDIO_TEST_DAEMON=1` to include
+a test against an existing daemon.

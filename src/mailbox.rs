@@ -158,10 +158,7 @@ impl Mailbox {
     /// An error is returned if this lookup already has a uid (string+path)
     pub fn assign_uid(&mut self, key: String, path: String) -> Result<u64, std::io::Error> {
         match self.get_uid(key.clone(), path) {
-            Some(0) => Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "uid has already been registered!",
-            )),
+            Some(0) => Err(std::io::Error::other("uid has already been registered!")),
             Some(uid) => Ok(uid),
             None => {
                 // Get last created id and increment
@@ -186,7 +183,7 @@ impl Mailbox {
     pub fn unregister_node(&mut self, uid: u64) {
         info!("Unregistering endpoint: {}", uid);
         let mut nodes = self.nodes.write().unwrap();
-        *nodes = nodes.extract_if(|dev| dev.uid() != uid).collect::<Vec<_>>();
+        nodes.retain_mut(|dev| dev.uid() != uid);
     }
 
     /// Convenience function to send a HidIo Command to device using the mailbox

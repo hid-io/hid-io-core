@@ -23,67 +23,19 @@ Basic HID-IO Python Client Example
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-import argparse
+
 import asyncio
-import logging
-import os
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-import hidiocore.client # noqa
-
-logging.basicConfig(level=logging.DEBUG)
-logger = logging.getLogger(__name__)
+import capnp
+from hidiocore.client import HidIoClient
 
 
-class MyHidIoClient(hidiocore.client.HidIoClient):
-    async def on_connect(self, cap, cap_auth):
-        logger.info("Connected!")
-        print("Connected API Call", await cap.alive().a_wait())
-
-    async def on_disconnect(self):
-        logger.info("Disconnected!")
-
-    def on_nodesupdate(self, nodes):
-        print("Nodes Update", nodes)
+async def main():
+    async with capnp.kj_loop():
+        async with HidIoClient("Python HID-IO example").session(HidIoClient.AUTH_BASIC) as client:
+            assert (await client.capability_hidioserver().alive()).alive
+            assert await client.nodes()
 
 
-async def main(args):
-    client = MyHidIoClient('Python example.py')
-    # Connect the client to the server using a background task
-    # This will automatically reconnect
-    _tasks = [  # noqa: F841
-        asyncio.gather(
-            *[client.connect(auth=hidiocore.client.HidIoClient.AUTH_BASIC)],
-            return_exceptions=True
-        )
-    ]
-    while client.retry_connection_status():
-        if client.capability_hidioserver():
-            try:
-                print("API Call", await asyncio.wait_for(
-                    client.capability_hidioserver().alive().a_wait(),
-                    timeout=2.0
-                ))
-                print("API Call", await asyncio.wait_for(
-                    client.nodes(),
-                    timeout=2.0
-                ))
-                # Check if this is just a single-shot test
-                if args.single:
-                    return
-            except asyncio.TimeoutError:
-                logger.info("Alive timeout.")
-                continue
-        await asyncio.sleep(5)
-
-
-parser = argparse.ArgumentParser(description='Example HID-IO client library for Python')
-parser.add_argument('--single', action='store_true')
-args = parser.parse_args()
-try:
-    loop = asyncio.get_event_loop()
-    loop.run_until_complete(main(args))
-except KeyboardInterrupt:
-    logger.warning("Ctrl+C detected, exiting...")
-    sys.exit(1)
+if __name__ == "__main__":
+    asyncio.run(main())

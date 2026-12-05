@@ -263,6 +263,7 @@ interface Node extends(Common.Node) {
             modeSetNormal @25;
             modeSetLowLatency @26;
             modeSetTest @27;
+            adcTestModeToggle @28;
         }
 
         command @0 :Command;

@@ -1032,6 +1032,9 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
                                 hidio_capnp::node::manufacturing::HallEffectSensorTestArg::ModeSetTest => {
                                     h0050::args::HallEffectSensorTest::ModeSetTest
                                 }
+                                hidio_capnp::node::manufacturing::HallEffectSensorTestArg::AdcTestModeToggle => {
+                                    h0050::args::HallEffectSensorTest::AdcTestModeToggle
+                                }
                             },
                         }
                     }
@@ -1539,6 +1542,7 @@ impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
                 sid,
                 KeyboardSubscriberHandle {
                     client,
+                    receiver: Some(self.mailbox.sender.subscribe()),
                     _auth: self.auth,
                     _node: self.node.clone(),
                     uid: self.uid,
@@ -1562,6 +1566,7 @@ impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
 
 struct KeyboardSubscriberHandle {
     client: keyboard_capnp::keyboard::subscriber::Client,
+    receiver: Option<tokio::sync::broadcast::Receiver<mailbox::Message>>,
     _auth: AuthLevel,
     _node: Endpoint,
     uid: u64,
@@ -2197,48 +2202,35 @@ async fn server_subscriptions_keyboard(
     mut last_keyboard_next_id: u64,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     while subscriptions.read().unwrap().keyboard_node_next_id > last_keyboard_next_id {
-        // Locate the subscription
+        // The RPC registers the receiver before returning the subscription.
+        // This retains responses even if the client sends its command before
+        // this worker is first scheduled.
+        let setup = subscriptions
+            .write()
+            .unwrap()
+            .keyboard_node
+            .subscribers
+            .get_mut(&last_keyboard_next_id)
+            .and_then(|subscriber| Some((subscriber.uid, subscriber.receiver.take()?)));
+        let Some((uid, receiver)) = setup else {
+            last_keyboard_next_id += 1;
+            continue;
+        };
         let subscriptions = subscriptions.clone();
         let mailbox = mailbox.clone();
 
-        // Spawn an task
         tokio::task::spawn_local(async move {
-            // Subscribe to the mailbox to monitor for incoming messages
-            let receiver = mailbox.sender.subscribe();
-
-            debug!(
-                "keyboardwatcher active uid:{:?}",
-                mailbox::Address::DeviceHidio {
-                    uid: subscriptions
-                        .read()
-                        .unwrap()
-                        .keyboard_node
-                        .subscribers
-                        .get(&last_keyboard_next_id)
-                        .unwrap()
-                        .uid
-                }
-            );
-
             tokio::pin! {
                 let stream = BroadcastStream::new(receiver)
                     .filter(Result::is_ok).map(Result::unwrap)
-                    .take_while(|msg|
-                        msg.src != mailbox::Address::DropSubscription &&
-                        msg.dst != mailbox::Address::CancelSubscription {
-                            uid: subscriptions.read().unwrap().keyboard_node.subscribers.get(&last_keyboard_next_id).unwrap().uid,
-                            sid: last_keyboard_next_id
-                        }
-                    )
+                    .take_while(|msg| msg.dst != mailbox::Address::CancelSubscription {
+                        uid, sid: last_keyboard_next_id
+                    })
                     .take_while(|msg|
                         msg.src != mailbox::Address::DropSubscription &&
                         msg.dst != mailbox::Address::CancelAllSubscriptions
                     )
-                    .filter(|msg|
-                        msg.src == mailbox::Address::DeviceHidio {
-                            uid: subscriptions.read().unwrap().keyboard_node.subscribers.get(&last_keyboard_next_id).unwrap().uid
-                        }
-                    );
+                    .filter(|msg| msg.src == mailbox::Address::DeviceHidio { uid });
             }
 
             // TODO Handle filtering based on what has been registered
@@ -2362,21 +2354,22 @@ async fn server_subscriptions_keyboard(
                     }
                 }
 
-                // Setup interface
+                let request = {
+                    let subscriptions = subscriptions.read().unwrap();
+                    let Some(subscriber) = subscriptions
+                        .keyboard_node
+                        .subscribers
+                        .get(&last_keyboard_next_id)
+                    else {
+                        break;
+                    };
+                    subscriber.client.update_request()
+                };
                 let mut intf = CommandInterface {
                     src,
                     dst,
                     mailbox: mailbox.clone(),
-                    // Forward message to api callback
-                    request: subscriptions
-                        .read()
-                        .unwrap()
-                        .keyboard_node
-                        .subscribers
-                        .get(&last_keyboard_next_id)
-                        .unwrap()
-                        .client
-                        .update_request(),
+                    request,
                 };
 
                 // Process incoming message
@@ -2394,7 +2387,7 @@ async fn server_subscriptions_keyboard(
                     subscriptions
                         .write()
                         .unwrap()
-                        .nodes
+                        .keyboard_node
                         .subscribers
                         .remove(&last_keyboard_next_id);
                     break;
@@ -2417,16 +2410,13 @@ async fn server_subscriptions_hidiowatcher(
 ) -> Result<u64, Box<dyn std::error::Error>> {
     while subscriptions.read().unwrap().nodes_next_id > last_node_next_id {
         // Make sure we have Debug authlevel before creating watcher
-        if subscriptions
-            .clone()
+        if !subscriptions
             .read()
             .unwrap()
             .nodes
             .subscribers
             .get(&last_node_next_id)
-            .unwrap()
-            .auth
-            != AuthLevel::Debug
+            .is_some_and(|subscriber| subscriber.auth == AuthLevel::Debug)
         {
             // Skip to the next node id
             last_node_next_id += 1;

@@ -543,6 +543,7 @@ pub mod h001d {
 }
 
 /// KLL Trigger State
+#[cfg(feature = "kll")]
 pub mod h0020 {
     pub struct Cmd {
         pub event: kll_core::TriggerEvent,
@@ -1894,6 +1895,7 @@ pub trait Commands<
         }
     }
 
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger(&mut self, data: h0020::Cmd, na: bool) -> Result<(), CommandError> {
         // Create appropriately sized buffer
         let mut buf = HidIoPacketBuffer {
@@ -1918,27 +1920,32 @@ pub trait Commands<
 
         self.tx_packetbuffer_send(&mut buf)
     }
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger_cmd(&mut self, _data: h0020::Cmd) -> Result<h0020::Ack, h0020::Nak> {
         Err(h0020::Nak {})
     }
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger_nacmd(&mut self, _data: h0020::Cmd) -> Result<(), CommandError> {
         Err(CommandError::IdNotImplemented(
             HidIoCommandId::KllState,
             HidIoPacketType::NaData,
         ))
     }
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger_ack(&mut self, _data: h0020::Ack) -> Result<(), CommandError> {
         Err(CommandError::IdNotImplemented(
             HidIoCommandId::KllState,
             HidIoPacketType::Ack,
         ))
     }
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger_nak(&mut self, _data: h0020::Nak) -> Result<(), CommandError> {
         Err(CommandError::IdNotImplemented(
             HidIoCommandId::KllState,
             HidIoPacketType::Nak,
         ))
     }
+    #[cfg(feature = "kll")]
     fn h0020_klltrigger_handler(&mut self, buf: HidIoPacketBuffer<H>) -> Result<(), CommandError> {
         // Handle packet type
         match buf.ptype {

@@ -22,7 +22,7 @@ use crate::mailbox;
 use crate::module::vhid;
 use hid_io_protocol::HidIoCommandId;
 use libc::{c_int, c_short, c_ulong, c_void};
-use std::io::{Error, ErrorKind};
+use std::io::Error;
 use std::os::unix::io::AsRawFd;
 
 /// Default OutputEvent handler
@@ -96,10 +96,9 @@ fn default_output_event(
                 // Standard errors (e.g. permission denied)
                 uhid_virt::StreamError::Io(err) => Err(err),
                 // Unknown errors
-                uhid_virt::StreamError::UnknownEventType(code) => Err(Error::new(
-                    ErrorKind::Other,
-                    format!("Unknown error code: {code}"),
-                )),
+                uhid_virt::StreamError::UnknownEventType(code) => {
+                    Err(Error::other(format!("Unknown error code: {code}")))
+                }
             }
         }
     }
@@ -647,7 +646,7 @@ pub fn udev_find_device(
         .unwrap();
 
     // Setup socket polling
-    let mut fds = vec![pollfd {
+    let mut fds = [pollfd {
         fd: socket.as_raw_fd(),
         events: POLLIN,
         revents: 0,

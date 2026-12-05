@@ -35,10 +35,9 @@ pub fn setup_logging() -> Result<(), std::io::Error> {
         .duplicate_to_stderr(flexi_logger::Duplicate::All)
         .start()
     {
-        Err(msg) => Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("Could not start logger {msg}"),
-        )),
+        Err(msg) => Err(std::io::Error::other(format!(
+            "Could not start logger {msg}"
+        ))),
         Ok(_) => {
             info!("-------------------------- HID-IO Core starting! --------------------------");
             info!("Log location -> {:?}", env::temp_dir());
@@ -56,10 +55,9 @@ pub fn setup_logging_lite() -> Result<(), std::io::Error> {
         .duplicate_to_stderr(flexi_logger::Duplicate::All)
         .start()
     {
-        Err(msg) => Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("Could not start logger {msg}"),
-        )),
+        Err(msg) => Err(std::io::Error::other(format!(
+            "Could not start logger {msg}"
+        ))),
         Ok(_) => Ok(()),
     }
 }
