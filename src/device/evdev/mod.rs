@@ -664,7 +664,12 @@ fn evdev2basehid(code: evdev_rs::enums::EventCode) -> std::io::Result<(HidIoComm
             // Do an ev code to hid code lookup
             // Will error if no lookup is available
             let key = key as usize;
-            let lookup = EVDEV2HIDKEY[key];
+            // The legacy table is dense only through 248. Later rows list
+            // sparse, untranslated Linux codes, so they are not direct indices.
+            let lookup = EVDEV2HIDKEY[..=248]
+                .get(key)
+                .copied()
+                .unwrap_or((HidIoCommandId::Unused, 0));
             if lookup.0 == HidIoCommandId::Unused {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
@@ -745,6 +750,7 @@ impl EvdevDevice {
         // Each event is received individually, but we want all events that come from an
         // instance in time (in order to emulate how hid devices send devices; as well as how
         // HidIo packets send state)
+        let mut pressed_keys = Vec::new();
         let mut event_queue: Vec<evdev_rs::InputEvent> = vec![];
         let mut event_queue_command = HidIoCommandId::HidKeyboard; // Default to a keyboard message
         let mut drop_until_next_syn_report = false;
@@ -807,34 +813,18 @@ impl EvdevDevice {
                                     // Generate HidIo packet data
                                     let data = match event_queue_command {
                                         HidIoCommandId::HidKeyboard => {
-                                            // Convert evdev codes into base hid codes
-                                            let mut data = vec![];
-                                            for event in event_queue.clone() {
-                                                let code = event.event_code;
-                                                match evdev2basehid(code) {
-                                                    Ok(code) => {
-                                                        // TODO Handle SystemCtrl and ConsumerCtrl
-                                                        if code.0 == HidIoCommandId::HidKeyboard {
-                                                            // Handle press/release
-                                                            if event.value == 1 {
-                                                                data.push(code.1 as u8);
-                                                            } else {
-                                                                data.retain(|&x| x != code.1 as u8);
-                                                            }
-                                                        } else {
-                                                            // Skip unhandled mapped codes
-                                                            warn!("Skipping: {:?}", code);
-                                                            continue;
-                                                        }
-                                                    }
-                                                    Err(msg) => {
-                                                        // Skip code if there is an error
-                                                        warn!("Err: {:?}", msg);
-                                                        continue;
-                                                    }
+                                            for event in event_queue.drain(..) {
+                                                if let Ok((HidIoCommandId::HidKeyboard, usage)) =
+                                                    evdev2basehid(event.event_code)
+                                                {
+                                                    update_pressed_keys(
+                                                        &mut pressed_keys,
+                                                        usage as u8,
+                                                        event.value,
+                                                    );
                                                 }
                                             }
-                                            data
+                                            pressed_keys.clone()
                                         }
                                         // TODO Currently ignoring other send events
                                         _ => {
@@ -842,6 +832,7 @@ impl EvdevDevice {
                                                 "Ignoring send: uid:{} {:?}",
                                                 self.uid, event_queue
                                             );
+                                            event_queue.clear();
                                             continue;
                                         }
                                     };
@@ -923,6 +914,40 @@ impl EvdevDevice {
             // TODO Check if there are more events, if yes, keep trying to enqueue
         }
     }
+}
+
+fn update_pressed_keys(keys: &mut Vec<u8>, usage: u8, value: i32) {
+    match value {
+        0 => keys.retain(|&key| key != usage),
+        1 if !keys.contains(&usage) => keys.push(usage),
+        _ => {}
+    }
+}
+
+#[test]
+fn sparse_evdev_codes_are_rejected_without_indexing_the_table() {
+    use evdev_rs::enums::{EventCode, EV_KEY};
+    assert_eq!(
+        evdev2basehid(EventCode::EV_KEY(EV_KEY::KEY_A)).unwrap(),
+        (HidIoCommandId::HidKeyboard, 4)
+    );
+    assert!(evdev2basehid(EventCode::EV_KEY(EV_KEY::KEY_OK)).is_err());
+    assert!(evdev2basehid(EventCode::EV_KEY(EV_KEY::KEY_MAX)).is_err());
+}
+
+#[test]
+fn keyboard_state_preserves_held_keys_and_ignores_repeat() {
+    let mut keys = Vec::new();
+    update_pressed_keys(&mut keys, 4, 1);
+    update_pressed_keys(&mut keys, 5, 1);
+    update_pressed_keys(&mut keys, 4, 1);
+    update_pressed_keys(&mut keys, 5, 2);
+    assert_eq!(keys, [4, 5]);
+    update_pressed_keys(&mut keys, 4, 0);
+    update_pressed_keys(&mut keys, 6, 0);
+    assert_eq!(keys, [5]);
+    update_pressed_keys(&mut keys, 5, 0);
+    assert!(keys.is_empty());
 }
 
 impl Drop for EvdevDevice {
