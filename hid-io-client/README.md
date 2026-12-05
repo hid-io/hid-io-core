@@ -54,3 +54,17 @@ async fn try_main() -> Result<(), capnp::Error> {
     Ok(())
 }
 ```
+
+## Device tool
+
+With the daemon running, use the `tool` example to list devices and read their information. Pass `--serial` before a subcommand when more than one keyboard is connected.
+
+```sh
+cargo run -p hid-io-client --example tool -- --list
+cargo run -p hid-io-client --example tool -- info
+cargo run -p hid-io-client --example tool -- manufacturing --cmd 3 --arg 2 --wait 5
+```
+
+Use a manufacturing command and argument supported by your device. The optional `--wait` value is a timeout in seconds for the first result matching that command and argument. Without it, the tool exits after the device responds to the command. A device rejection or timeout produces a nonzero exit code.
+
+The `flash` subcommand requests flash mode and reports the confirmation scan code supplied by the device. Follow the device's instructions to enter the bootloader and load firmware.
