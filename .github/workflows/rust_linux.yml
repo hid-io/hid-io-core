@@ -65,6 +65,15 @@ jobs:
           python -m pip install . pytest
           python -m pytest -vvv
 
+  protocol-coverage:
+    name: Protocol unit-test coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --locked -p hid-io-protocol --ignore-filename-regex '/test\.rs$' --fail-under-lines 75
+
   build:
     name: Build
     runs-on: ubuntu-latest
