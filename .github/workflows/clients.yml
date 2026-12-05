@@ -1,0 +1,69 @@
+name: HID-IO clients
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tray:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: hid-io-tray
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - if: runner.os == 'Linux'
+        run: cargo llvm-cov --locked --fail-under-lines 75
+      - run: cargo build --locked --release
+      - name: Build native tray qualification
+        run: cargo build --locked --features qualification
+      - if: runner.os == 'Linux'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Qualify Linux StatusNotifierItem
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          python -m pip install dbus-next==0.2.3
+          dbus-run-session -- python tools/qualify-linux.py target/debug/hid-io-tray
+      - name: Qualify Windows native tray
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: .\target\debug\hid-io-tray.exe --qualify
+      - name: Qualify macOS native tray
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: target/debug/hid-io-tray --qualify
+  python:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: python -m pip install . pytest coverage
+      - run: python -m coverage run --source=hidiocore.client -m pytest
+      - run: python -m coverage report --fail-under=75
+  daemon-protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y capnproto libudev-dev
+      - run: cargo test -p hid-io-protocol
+      - run: cargo test -p hid-io-core --lib --no-default-features --features api,hidapi-devices
