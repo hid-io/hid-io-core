@@ -5,6 +5,7 @@ permissions:
 jobs:
   tray:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -17,7 +18,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev dbus-daemon
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -64,6 +65,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y capnproto libudev-dev
+      - run: sudo apt-get update && sudo apt-get install -y capnproto libudev-dev libx11-dev libxtst-dev
       - run: cargo test -p hid-io-protocol
       - run: cargo test -p hid-io-core --lib --no-default-features --features api,hidapi-devices
