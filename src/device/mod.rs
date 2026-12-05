@@ -56,14 +56,12 @@ impl HidIoEndpoint {
             Ok(len) => {
                 if len > 0 {
                     let slice = &rbuf[0..len];
-                    let ret = buffer.decode_packet(slice);
-                    if let Err(e) = ret {
-                        error!("recv_chunk({}) {:?}", len, e);
-                        println!("received: {slice:?}");
-                        println!("current state: {buffer:?}");
-                        std::process::exit(2);
-                    } else {
-                        debug!("R{} {:x?}", buffer.data.len(), buffer);
+                    match buffer.decode_packet(slice) {
+                        Ok(_) => debug!("R{} {:x?}", buffer.data.len(), buffer),
+                        Err(error) => {
+                            warn!("Discarding malformed HID-IO report ({len} bytes): {error:?}");
+                            buffer.clear();
+                        }
                     }
                 }
 
@@ -196,7 +194,9 @@ impl HidIoController {
                 Err(broadcast::error::TryRecvError::Empty) => {
                     break;
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_skipped)) => {} // TODO (HaaTa): Should probably warn if lagging
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    warn!("HID device receiver skipped {skipped} mailbox messages");
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, ""));
                 }
@@ -269,4 +269,47 @@ mod evdev {
 
     #[allow(dead_code)]
     pub async fn initialize(_mailbox: mailbox::Mailbox) {}
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct Transport(VecDeque<Vec<u8>>);
+
+    impl std::io::Read for Transport {
+        fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+            let Some(packet) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            output[..packet.len()].copy_from_slice(&packet);
+            Ok(packet.len())
+        }
+    }
+
+    impl std::io::Write for Transport {
+        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+            Ok(input.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl HidIoTransport for Transport {}
+
+    #[test]
+    fn malformed_report_does_not_prevent_processing_the_next_report() {
+        let reports = VecDeque::from([vec![0xe0, 0], vec![0x60]]);
+        let mut endpoint = HidIoEndpoint::new(Box::new(Transport(reports)), 64);
+        let mut buffer = endpoint.create_buffer();
+        assert_eq!(endpoint.recv_chunk(&mut buffer).unwrap(), 2);
+        assert!(!buffer.done);
+        assert_eq!(endpoint.recv_chunk(&mut buffer).unwrap(), 1);
+        assert_eq!(buffer.ptype, HidIoPacketType::Sync);
+        assert!(buffer.done);
+        assert_eq!(endpoint.recv_chunk(&mut buffer).unwrap(), 0);
+    }
 }

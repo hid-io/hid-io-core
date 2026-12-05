@@ -303,17 +303,10 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                // TODO Fully implement flash mode sequence
-                if flash_mode_resp
-                    .get()
-                    .unwrap()
-                    .get_status()
-                    .unwrap()
-                    .has_success()
-                {
-                    println!("Flash mode set");
+                if !flash_mode_resp.get()?.get_status()?.has_success() {
+                    return Err(capnp::Error::failed("Device rejected flash mode".into()));
                 }
-                // TODO Implement errors
+                println!("Flash mode set");
             }
         }
         Some(("ids", _)) => {
@@ -526,7 +519,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                                             Some(("enable-start", _)) => {
                                                 hidio_capnp::node::pixel_setting::ControlArg::EnableStart
                                             }
-                                            _ => todo!(),
+                                            _ => return Err(capnp::Error::failed("Unsupported pixel subcommand".into())),
                                         };
                                     request.get().get_command().unwrap().set_control(arg);
                                     hidio_capnp::node::pixel_setting::Command::Control
@@ -536,7 +529,11 @@ async fn try_main() -> Result<(), capnp::Error> {
                                         Some(("next-frame", _)) => {
                                             hidio_capnp::node::pixel_setting::FrameArg::NextFrame
                                         }
-                                        _ => todo!(),
+                                        _ => {
+                                            return Err(capnp::Error::failed(
+                                                "Unsupported pixel subcommand".into(),
+                                            ))
+                                        }
                                     };
                                     request.get().get_command().unwrap().set_frame(arg);
                                     hidio_capnp::node::pixel_setting::Command::Frame
@@ -549,12 +546,20 @@ async fn try_main() -> Result<(), capnp::Error> {
                                         Some(("soft-reset", _)) => {
                                             hidio_capnp::node::pixel_setting::ResetArg::SoftReset
                                         }
-                                        _ => todo!(),
+                                        _ => {
+                                            return Err(capnp::Error::failed(
+                                                "Unsupported pixel subcommand".into(),
+                                            ))
+                                        }
                                     };
                                     request.get().get_command().unwrap().set_reset(arg);
                                     hidio_capnp::node::pixel_setting::Command::Reset
                                 }
-                                _ => todo!(),
+                                _ => {
+                                    return Err(capnp::Error::failed(
+                                        "Unsupported pixel subcommand".into(),
+                                    ))
+                                }
                             };
                             request.get().get_command().unwrap().set_command(command);
 
@@ -643,7 +648,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 }
-                _ => todo!(),
+                _ => return Err(capnp::Error::failed("Unsupported pixel subcommand".into())),
             }
         }
         Some(("sleep", _)) => {
@@ -667,16 +672,10 @@ async fn try_main() -> Result<(), capnp::Error> {
                         }
                     }
                 };
-                // TODO Fully implement flash mode sequence
-                if sleep_mode_resp
-                    .get()
-                    .unwrap()
-                    .get_status()
-                    .unwrap()
-                    .has_success()
-                {
-                    println!("Sleep mode set");
+                if !sleep_mode_resp.get()?.get_status()?.has_success() {
+                    return Err(capnp::Error::failed("Device rejected sleep mode".into()));
                 }
+                println!("Sleep mode set");
             }
         }
         Some(("test", submatches)) => {
@@ -709,7 +708,11 @@ async fn try_main() -> Result<(), capnp::Error> {
                 println!("Recv: {:?}", data_ack);
                 println!("Sent (str): '{}'", String::from_utf8_lossy(data_cmd));
                 println!("Recv (str): '{}'", String::from_utf8_lossy(data_ack));
-                assert_eq!(data_cmd, data_ack, "Sent does not equal received!");
+                if data_cmd != data_ack {
+                    return Err(capnp::Error::failed(
+                        "Device echo differed from the request".into(),
+                    ));
+                }
 
                 // Wait for any Manufacturing Test Data packets
                 // TODO - Only wait if argument is set
