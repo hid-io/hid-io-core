@@ -25,6 +25,7 @@
 
 pub mod buffer;
 pub mod commands;
+pub mod keystone;
 pub mod test;
 
 // ----- Crates -----
@@ -128,6 +129,18 @@ pub enum HidIoCommandId {
 
     ManufacturingTest = 0x50,
     ManufacturingResult = 0x51,
+
+    AnalogCapabilities = 0x60,
+    AnalogHealth = 0x61,
+    SettingsTransaction = 0x62,
+    AnalogTelemetryControl = 0x63,
+    AnalogTelemetryFrame = 0x64,
+    AudioControl = 0x65,
+
+    MovieCapabilities = 0x70,
+    MovieSession = 0x71,
+    MovieChunk = 0x72,
+    MoviePresent = 0x73,
 
     Unused = 0xFFFF,
 }
