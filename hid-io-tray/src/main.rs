@@ -42,6 +42,32 @@ impl App {
         match id {
             "quit" => return false,
             "refresh" => self.refresh(|| hid_io_tray::labels(hid_io_tray::scan(false))),
+            "keystone_typing" => {
+                self.refresh(
+                    || match hid_io_tray::keystone::HidApiTransport::open_first() {
+                        Ok((_, t)) => {
+                            let mut c = hid_io_tray::keystone::KeystoneClient::new(t);
+                            let _ = c
+                                .stage_default_thresholds(1600, 1300)
+                                .and_then(|_| c.apply());
+                            vec!["Keystone profile: Typing (1600/1300 volatile)".into()]
+                        }
+                        Err(e) => vec![format!("Keystone unavailable · {e}")],
+                    },
+                )
+            }
+            "keystone_gaming" => {
+                self.refresh(
+                    || match hid_io_tray::keystone::HidApiTransport::open_first() {
+                        Ok((_, t)) => {
+                            let mut c = hid_io_tray::keystone::KeystoneClient::new(t);
+                            let _ = c.stage_default_thresholds(600, 400).and_then(|_| c.apply());
+                            vec!["Keystone profile: Gaming (600/400 volatile)".into()]
+                        }
+                        Err(e) => vec![format!("Keystone unavailable · {e}")],
+                    },
+                )
+            }
             #[cfg(target_os = "linux")]
             "relay" => self.toggle_relay(hid_io_tray::virtual_hid::relay),
             _ => {}
@@ -158,6 +184,18 @@ fn menu(labels: &[String], _relay: bool) -> Result<Menu> {
         menu.append(&MenuItem::new(label, false, None))?;
     }
     menu.append(&MenuItem::with_id("refresh", "Refresh devices", true, None))?;
+    menu.append(&MenuItem::with_id(
+        "keystone_typing",
+        "Keystone: Typing profile (1600/1300)",
+        true,
+        None,
+    ))?;
+    menu.append(&MenuItem::with_id(
+        "keystone_gaming",
+        "Keystone: Gaming profile (600/400)",
+        true,
+        None,
+    ))?;
     #[cfg(target_os = "linux")]
     menu.append(&MenuItem::with_id(
         "relay",

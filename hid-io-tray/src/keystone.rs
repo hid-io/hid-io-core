@@ -114,7 +114,8 @@ pub enum PersistenceState {
 /// Abstract HID-IO single-report command transport (implemented over live hidapi or simulator).
 pub trait KeystoneTransport {
     fn command(&mut self, id: u16, payload: &[u8]) -> Result<Vec<u8>, Box<dyn Error>>;
-    fn read_telemetry(&mut self, timeout_ms: i32) -> Result<Option<TelemetryFrame>, Box<dyn Error>>;
+    fn read_telemetry(&mut self, timeout_ms: i32)
+    -> Result<Option<TelemetryFrame>, Box<dyn Error>>;
 }
 
 /// Live `hidapi::HidDevice` transport for Keystone HID-IO (`usage_page=0xFF1C`, `usage=0x1100`).
@@ -135,7 +136,13 @@ impl HidApiTransport {
             .unwrap_or("Keystone HID-IO")
             .to_owned();
         let device = info.open_device(&api)?;
-        Ok((name, Self { device, timeout_ms: 500 }))
+        Ok((
+            name,
+            Self {
+                device,
+                timeout_ms: 500,
+            },
+        ))
     }
 }
 
@@ -159,7 +166,10 @@ impl KeystoneTransport for HidApiTransport {
         Err(format!("Did not receive ACK for {id:#06x}").into())
     }
 
-    fn read_telemetry(&mut self, timeout_ms: i32) -> Result<Option<TelemetryFrame>, Box<dyn Error>> {
+    fn read_telemetry(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<Option<TelemetryFrame>, Box<dyn Error>> {
         let mut buf = [0u8; 64];
         let n = self.device.read_timeout(&mut buf, timeout_ms)?;
         if n < 16 {
@@ -400,7 +410,10 @@ impl KeystoneTransport for SimulatedTransport {
         }
     }
 
-    fn read_telemetry(&mut self, _timeout_ms: i32) -> Result<Option<TelemetryFrame>, Box<dyn Error>> {
+    fn read_telemetry(
+        &mut self,
+        _timeout_ms: i32,
+    ) -> Result<Option<TelemetryFrame>, Box<dyn Error>> {
         if self.subscribed.is_empty() {
             return Ok(None);
         }
@@ -475,7 +488,9 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn capabilities(&mut self) -> Result<Capabilities, Box<dyn Error>> {
-        let r = self.transport.command(CMD_CAPABILITIES, &[PROTOCOL_VERSION])?;
+        let r = self
+            .transport
+            .command(CMD_CAPABILITIES, &[PROTOCOL_VERSION])?;
         Self::check_status(&r, "AnalogCapabilities")?;
         if r.len() < 24 {
             return Err("Truncated capabilities response".into());
@@ -499,7 +514,9 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn health(&mut self) -> Result<HealthSummary, Box<dyn Error>> {
-        let r = self.transport.command(CMD_HEALTH, &[PROTOCOL_VERSION, 0x01])?;
+        let r = self
+            .transport
+            .command(CMD_HEALTH, &[PROTOCOL_VERSION, 0x01])?;
         Self::check_status(&r, "AnalogHealth")?;
         if r.len() < 9 {
             return Err("Truncated health response".into());
@@ -525,7 +542,9 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn read_settings(&mut self) -> Result<ActiveSettings, Box<dyn Error>> {
-        let r = self.transport.command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x01])?;
+        let r = self
+            .transport
+            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x01])?;
         Self::check_status(&r, "ReadActiveSettings")?;
         if r.len() < 13 {
             return Err("Truncated settings response".into());
@@ -541,7 +560,11 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
         })
     }
 
-    pub fn stage_default_thresholds(&mut self, press: u16, release: u16) -> Result<(), Box<dyn Error>> {
+    pub fn stage_default_thresholds(
+        &mut self,
+        press: u16,
+        release: u16,
+    ) -> Result<(), Box<dyn Error>> {
         let mut req = [0u8; 6];
         req[0] = PROTOCOL_VERSION;
         req[1] = 0x02;
@@ -572,14 +595,18 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn apply(&mut self) -> Result<(), Box<dyn Error>> {
-        let r = self.transport.command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x11])?;
+        let r = self
+            .transport
+            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x11])?;
         Self::check_status(&r, "ApplySettings")?;
         self.persistence = PersistenceState::AppliedVolatile;
         Ok(())
     }
 
     pub fn commit(&mut self) -> Result<u32, Box<dyn Error>> {
-        let r = self.transport.command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x12])?;
+        let r = self
+            .transport
+            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x12])?;
         Self::check_status(&r, "CommitSettings")?;
         if r.len() < 5 {
             return Err("Truncated commit reply".into());
@@ -589,7 +616,9 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn cancel(&mut self) -> Result<(), Box<dyn Error>> {
-        let r = self.transport.command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x13])?;
+        let r = self
+            .transport
+            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x13])?;
         Self::check_status(&r, "CancelSettings")?;
         self.persistence = PersistenceState::Saved;
         Ok(())
@@ -664,7 +693,9 @@ pub fn verify_signed_update_for_device(
         .into());
     }
     if address != 0x0040_4000 || payload_len > 464 * 1024 {
-        return Err("Signed image address or size exceeds Keystone 464 KiB application slot".into());
+        return Err(
+            "Signed image address or size exceeds Keystone 464 KiB application slot".into(),
+        );
     }
     Ok(SignedUpdateInfo {
         target,
@@ -684,6 +715,108 @@ pub struct KeystoneProfile {
     pub key_overrides: BTreeMap<u16, (u16, u16)>,
     pub audio_muted: bool,
     pub audio_preset: u8,
+}
+
+impl KeystoneProfile {
+    /// Export profile as deterministic, human-editable JSON.
+    pub fn to_json(&self) -> String {
+        let mut overrides = String::new();
+        for (idx, (sw, (p, r))) in self.key_overrides.iter().enumerate() {
+            if idx > 0 {
+                overrides.push(',');
+            }
+            overrides.push_str(&format!("\"{sw}\":[{p},{r}]"));
+        }
+        let app_field = match &self.app_match {
+            Some(a) => format!("\"{}\"", a.replace('"', "")),
+            None => "null".to_owned(),
+        };
+        format!(
+            "{{\"schema\":1,\"name\":\"{}\",\"app_match\":{},\"default_press\":{},\"default_release\":{},\"audio_muted\":{},\"audio_preset\":{},\"key_overrides\":{{{}}}}}\n",
+            self.name.replace('"', ""),
+            app_field,
+            self.default_press,
+            self.default_release,
+            self.audio_muted,
+            self.audio_preset,
+            overrides
+        )
+    }
+
+    /// Parse a JSON profile produced by `to_json()` with strict validation.
+    pub fn from_json(input: &str) -> Result<Self, Box<dyn Error>> {
+        fn extract_str<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+            let pat = format!("\"{key}\":\"");
+            let start = s.find(&pat)? + pat.len();
+            let rest = &s[start..];
+            let end = rest.find('"')?;
+            Some(&rest[..end])
+        }
+        fn extract_u16(s: &str, key: &str) -> Option<u16> {
+            let pat = format!("\"{key}\":");
+            let start = s.find(&pat)? + pat.len();
+            let digits: String = s[start..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse().ok()
+        }
+        fn extract_bool(s: &str, key: &str) -> Option<bool> {
+            let pat = format!("\"{key}\":");
+            let start = s.find(&pat)? + pat.len();
+            let rest = s[start..].trim_start();
+            if rest.starts_with("true") {
+                Some(true)
+            } else if rest.starts_with("false") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        let name = extract_str(input, "name").unwrap_or("Imported").to_owned();
+        let app_match = extract_str(input, "app_match").map(ToOwned::to_owned);
+        let default_press = extract_u16(input, "default_press").ok_or("Missing default_press")?;
+        let default_release =
+            extract_u16(input, "default_release").ok_or("Missing default_release")?;
+        if default_press == 0
+            || default_press > FULL_TRAVEL
+            || default_release >= default_press
+            || default_press - default_release < MIN_HYSTERESIS
+        {
+            return Err("Invalid press/release thresholds in profile JSON".into());
+        }
+        let audio_muted = extract_bool(input, "audio_muted").unwrap_or(true);
+        let audio_preset = extract_u16(input, "audio_preset").unwrap_or(1).min(4) as u8;
+        let mut key_overrides = BTreeMap::new();
+        if let Some(pos) = input.find("\"key_overrides\":{") {
+            let rest = &input[pos + "\"key_overrides\":{".len()..];
+            if let Some(end) = rest.find('}') {
+                let body = rest[..end].trim();
+                if !body.is_empty() {
+                    for entry in body.split("],") {
+                        let clean = entry.trim().trim_end_matches(']');
+                        if let Some((k, v)) = clean.split_once(":[") {
+                            let sw: u16 = k.trim().trim_matches('"').parse()?;
+                            let mut nums = v.split(',');
+                            let p: u16 = nums.next().ok_or("bad override")?.trim().parse()?;
+                            let r: u16 = nums.next().ok_or("bad override")?.trim().parse()?;
+                            key_overrides.insert(sw, (p, r));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            name,
+            app_match,
+            default_press,
+            default_release,
+            key_overrides,
+            audio_muted,
+            audio_preset,
+        })
+    }
 }
 
 pub struct ProfileManager {
@@ -732,10 +865,10 @@ pub enum ResponseCurve {
 pub struct GamepadConfig {
     pub deadzone: u16,
     pub curve: ResponseCurve,
-    pub left_x_neg: u16,  // e.g. A
-    pub left_x_pos: u16,  // e.g. D
-    pub left_y_neg: u16,  // e.g. W
-    pub left_y_pos: u16,  // e.g. S
+    pub left_x_neg: u16, // e.g. A
+    pub left_x_pos: u16, // e.g. D
+    pub left_y_neg: u16, // e.g. W
+    pub left_y_pos: u16, // e.g. S
     pub throttle_pos: u16,
     pub brake_pos: u16,
 }
@@ -745,10 +878,10 @@ impl Default for GamepadConfig {
         Self {
             deadzone: 200,
             curve: ResponseCurve::Linear,
-            left_x_neg: 65,  // A (Fullsize S65)
-            left_x_pos: 67,  // D (Fullsize S67)
-            left_y_neg: 45,  // W (Fullsize S45)
-            left_y_pos: 66,  // S (Fullsize S66)
+            left_x_neg: 65,   // A (Fullsize S65)
+            left_x_pos: 67,   // D (Fullsize S67)
+            left_y_neg: 45,   // W (Fullsize S45)
+            left_y_pos: 66,   // S (Fullsize S66)
             throttle_pos: 46, // E
             brake_pos: 44,    // Q
         }
@@ -805,7 +938,12 @@ pub struct CreativeControlAdapter {
 }
 
 impl CreativeControlAdapter {
-    pub fn new(channel_name: impl Into<String>, scancode: u16, deadzone: u16, min_delta: u16) -> Self {
+    pub fn new(
+        channel_name: impl Into<String>,
+        scancode: u16,
+        deadzone: u16,
+        min_delta: u16,
+    ) -> Self {
         Self {
             channel_name: channel_name.into(),
             scancode,
@@ -816,7 +954,11 @@ impl CreativeControlAdapter {
     }
 
     pub fn update(&mut self, travel: u16) -> Option<String> {
-        let eff = if travel <= self.deadzone { 0 } else { travel - self.deadzone };
+        let eff = if travel <= self.deadzone {
+            0
+        } else {
+            travel - self.deadzone
+        };
         let span = FULL_TRAVEL.saturating_sub(self.deadzone).max(1);
         let scaled = ((u32::from(eff) * 1000) / u32::from(span)).min(1000) as u16;
         if scaled != 0 && scaled != 1000 && scaled.abs_diff(self.last_emitted) < self.min_delta {
@@ -883,7 +1025,10 @@ mod tests {
         };
         let mut mgr = ProfileManager {
             default_profile: mk("Typing", None, 1600),
-            app_profiles: vec![mk("FPS", Some("cs2"), 600), mk("Blender", Some("blender"), 1200)],
+            app_profiles: vec![
+                mk("FPS", Some("cs2"), 600),
+                mk("Blender", Some("blender"), 1200),
+            ],
             manual_override: None,
         };
         assert_eq!(mgr.resolve(None).name, "Typing");
@@ -903,7 +1048,10 @@ mod tests {
         };
         let mut travel = BTreeMap::new();
         travel.insert(67, 150); // inside deadzone (200)
-        assert_eq!(mapper.map_frame(&travel, 0), AnalogGamepadMapper::neutral_report());
+        assert_eq!(
+            mapper.map_frame(&travel, 0),
+            AnalogGamepadMapper::neutral_report()
+        );
 
         travel.insert(67, 4000); // full D -> +32767
         let rep = mapper.map_frame(&travel, 0x0001);
@@ -926,5 +1074,24 @@ mod tests {
         assert_eq!(adapter.update(2110), None); // below min_delta
         let zero = adapter.update(0).unwrap();
         assert!(zero.contains("\"value\":0.000"));
+    }
+
+    #[test]
+    fn profile_json_round_trips_defaults_and_key_overrides() {
+        let mut ov = BTreeMap::new();
+        ov.insert(1, (800, 600));
+        ov.insert(45, (500, 300));
+        let prof = KeystoneProfile {
+            name: "FPS".into(),
+            app_match: Some("cs2".into()),
+            default_press: 1200,
+            default_release: 1000,
+            key_overrides: ov,
+            audio_muted: false,
+            audio_preset: 2,
+        };
+        let json = prof.to_json();
+        let parsed = KeystoneProfile::from_json(&json).unwrap();
+        assert_eq!(parsed, prof);
     }
 }

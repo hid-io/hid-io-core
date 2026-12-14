@@ -1,9 +1,10 @@
 //! Cross-platform Keystone HID-IO command-line tool (supports live USB HID-IO and `--simulate`).
 
 use hid_io_tray::keystone::{
-    verify_signed_update_for_device, BoardVariant, HidApiTransport, KeystoneClient,
-    KeystoneTransport, SimulatedTransport,
+    AnalogGamepadMapper, BoardVariant, GamepadConfig, HidApiTransport, KeystoneClient,
+    KeystoneProfile, KeystoneTransport, SimulatedTransport, verify_signed_update_for_device,
 };
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -19,9 +20,12 @@ fn usage() -> ! {
            recalibrate [scancode]\n\
            settings-read\n\
            settings-set <press> <release> [--commit]\n\
+           profile-export <file.json>\n\
+           profile-import <file.json> [--commit]\n\
            audio-set <muted:0|1> <volume:0..255> <preset:0..4>\n\
            audio-preview <preset:1..4>\n\
            monitor <scancode...> [frames]\n\
+           gamepad-demo [frames]\n\
            dfu-verify <signed-image.bin>\n\
            dfu-enter"
     );
@@ -61,11 +65,82 @@ fn run_with_client<T: KeystoneTransport>(
             client.stage_default_thresholds(press, release)?;
             if commit {
                 let generation = client.commit()?;
-                println!("Committed thresholds press={press} release={release} (gen={generation}, state={:?})", client.persistence);
+                println!(
+                    "Committed thresholds press={press} release={release} (gen={generation}, state={:?})",
+                    client.persistence
+                );
             } else {
                 client.apply()?;
-                println!("Applied volatile thresholds press={press} release={release} (state={:?})", client.persistence);
+                println!(
+                    "Applied volatile thresholds press={press} release={release} (state={:?})",
+                    client.persistence
+                );
             }
+        }
+        "profile-export" => {
+            if args.len() < 2 {
+                usage();
+            }
+            let s = client.read_settings()?;
+            let prof = KeystoneProfile {
+                name: "Exported".into(),
+                app_match: None,
+                default_press: s.default_press,
+                default_release: s.default_release,
+                key_overrides: BTreeMap::new(),
+                audio_muted: s.audio_muted,
+                audio_preset: s.audio_preset,
+            };
+            fs::write(&args[1], prof.to_json())?;
+            println!("Exported Keystone profile to {}", args[1]);
+        }
+        "profile-import" => {
+            if args.len() < 2 {
+                usage();
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let prof = KeystoneProfile::from_json(&raw)?;
+            let commit = args.iter().any(|a| a == "--commit");
+            client.stage_default_thresholds(prof.default_press, prof.default_release)?;
+            for (&sw, &(p, r)) in &prof.key_overrides {
+                client.stage_key_override(sw, p, r)?;
+            }
+            client.set_audio(prof.audio_muted, 64, prof.audio_preset)?;
+            if commit {
+                let generation = client.commit()?;
+                println!(
+                    "Imported and committed profile '{}' (gen={generation})",
+                    prof.name
+                );
+            } else {
+                client.apply()?;
+                println!("Imported and applied volatile profile '{}'", prof.name);
+            }
+        }
+        "gamepad-demo" => {
+            let frames: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let cfg = GamepadConfig::default();
+            let mapper = AnalogGamepadMapper { config: cfg };
+            let sub_keys = [
+                cfg.left_x_neg,
+                cfg.left_x_pos,
+                cfg.left_y_neg,
+                cfg.left_y_pos,
+                cfg.throttle_pos,
+                cfg.brake_pos,
+            ];
+            let epoch = client.subscribe_telemetry(&sub_keys)?;
+            println!("Analog gamepad stream active (epoch={epoch}, keys={sub_keys:?})");
+            for _ in 0..frames {
+                if let Some(frame) = client.transport.read_telemetry(200)? {
+                    let map: BTreeMap<u16, u16> = frame.keys.into_iter().collect();
+                    let rep = mapper.map_frame(&map, 0);
+                    println!("gamepad report={rep:02x?}");
+                }
+            }
+            let neutral = AnalogGamepadMapper::neutral_report();
+            println!("neutralized on exit={neutral:02x?}");
+            let _ = client.subscribe_telemetry(&[]);
         }
         "audio-set" => {
             if args.len() < 4 {
