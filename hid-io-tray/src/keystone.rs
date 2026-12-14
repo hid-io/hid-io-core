@@ -827,10 +827,10 @@ pub struct ProfileManager {
 
 impl ProfileManager {
     pub fn resolve(&self, foreground_app: Option<&str>) -> &KeystoneProfile {
-        if let Some(ref manual) = self.manual_override {
-            if let Some(p) = self.find_by_name(manual) {
-                return p;
-            }
+        if let Some(ref manual) = self.manual_override
+            && let Some(p) = self.find_by_name(manual)
+        {
+            return p;
         }
         if let Some(app) = foreground_app {
             let lower = app.to_ascii_lowercase();
@@ -954,11 +954,7 @@ impl CreativeControlAdapter {
     }
 
     pub fn update(&mut self, travel: u16) -> Option<String> {
-        let eff = if travel <= self.deadzone {
-            0
-        } else {
-            travel - self.deadzone
-        };
+        let eff = travel.saturating_sub(self.deadzone);
         let span = FULL_TRAVEL.saturating_sub(self.deadzone).max(1);
         let scaled = ((u32::from(eff) * 1000) / u32::from(span)).min(1000) as u16;
         if scaled != 0 && scaled != 1000 && scaled.abs_diff(self.last_emitted) < self.min_delta {
