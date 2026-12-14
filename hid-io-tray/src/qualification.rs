@@ -9,9 +9,15 @@ fn verify_menu(app: &App) -> Result<()> {
     let items = menu.items();
     let ids: Vec<&str> = items.iter().map(|item| item.id().as_ref()).collect();
     let actions = if cfg!(target_os = "linux") {
-        &["refresh", "relay", "quit"][..]
+        &[
+            "refresh",
+            "keystone_typing",
+            "keystone_gaming",
+            "relay",
+            "quit",
+        ][..]
     } else {
-        &["refresh", "quit"][..]
+        &["refresh", "keystone_typing", "keystone_gaming", "quit"][..]
     };
     if items.len() != app.labels.len() + actions.len() || !ids.ends_with(actions) {
         return Err(format!("Unexpected native menu layout: {ids:?}").into());

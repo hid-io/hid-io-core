@@ -247,3 +247,61 @@ fn main() {
         process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hid_io_tray::keystone::TARGET_KEYSTONE_FS;
+
+    fn run(variant: BoardVariant, args: &[&str]) -> Result<(), Box<dyn Error>> {
+        let client = KeystoneClient::new(SimulatedTransport::new(variant));
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        run_with_client(client, &owned)
+    }
+
+    #[test]
+    fn cli_exercises_all_simulated_commands() {
+        run(BoardVariant::Fullsize, &["capabilities"]).unwrap();
+        run(BoardVariant::Tkl, &["capabilities"]).unwrap();
+        run(BoardVariant::Fullsize, &["health"]).unwrap();
+        run(BoardVariant::Fullsize, &["recalibrate"]).unwrap();
+        run(BoardVariant::Fullsize, &["recalibrate", "1"]).unwrap();
+        run(BoardVariant::Fullsize, &["settings-read"]).unwrap();
+        run(BoardVariant::Fullsize, &["settings-set", "1500", "1200"]).unwrap();
+        run(
+            BoardVariant::Fullsize,
+            &["settings-set", "1500", "1200", "--commit"],
+        )
+        .unwrap();
+        run(BoardVariant::Fullsize, &["audio-set", "0", "80", "2"]).unwrap();
+        run(BoardVariant::Fullsize, &["audio-preview", "2"]).unwrap();
+        run(BoardVariant::Fullsize, &["monitor", "45", "65"]).unwrap();
+        run(BoardVariant::Fullsize, &["gamepad-demo", "2"]).unwrap();
+        run(BoardVariant::Fullsize, &["dfu-enter"]).unwrap();
+
+        let tmp = env::temp_dir();
+        let prof_path = tmp.join("keystone_cli_test_profile.json");
+        let prof_str = prof_path.to_string_lossy().to_string();
+        run(BoardVariant::Fullsize, &["profile-export", &prof_str]).unwrap();
+        run(BoardVariant::Fullsize, &["profile-import", &prof_str]).unwrap();
+        run(
+            BoardVariant::Fullsize,
+            &["profile-import", &prof_str, "--commit"],
+        )
+        .unwrap();
+        let _ = fs::remove_file(&prof_path);
+
+        let img_path = tmp.join("keystone_cli_test_signed.bin");
+        let img_str = img_path.to_string_lossy().to_string();
+        let mut img = vec![0u8; 120 + 16];
+        img[0..8].copy_from_slice(b"KIIBLD01");
+        img[8..12].copy_from_slice(&TARGET_KEYSTONE_FS.to_le_bytes());
+        img[12..16].copy_from_slice(&2u32.to_le_bytes());
+        img[16..20].copy_from_slice(&0x0040_4000u32.to_le_bytes());
+        img[20..24].copy_from_slice(&16u32.to_le_bytes());
+        fs::write(&img_path, &img).unwrap();
+        run(BoardVariant::Fullsize, &["dfu-verify", &img_str]).unwrap();
+        assert!(run(BoardVariant::Tkl, &["dfu-verify", &img_str]).is_err());
+        let _ = fs::remove_file(&img_path);
+    }
+}

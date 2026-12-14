@@ -1090,4 +1090,138 @@ mod tests {
         let parsed = KeystoneProfile::from_json(&json).unwrap();
         assert_eq!(parsed, prof);
     }
+
+    #[test]
+    fn client_full_lifecycle_cancel_audio_telemetry_health_and_errors() {
+        assert_eq!(BoardVariant::from_u8(1), Some(BoardVariant::Fullsize));
+        assert_eq!(BoardVariant::from_u8(2), Some(BoardVariant::Tkl));
+        assert_eq!(BoardVariant::from_u8(99), None);
+        assert_eq!(
+            BoardVariant::Fullsize.expected_dfu_target(),
+            TARGET_KEYSTONE_FS
+        );
+        assert_eq!(BoardVariant::Tkl.expected_dfu_target(), TARGET_KEYSTONE_TKL);
+        assert!(BoardVariant::Fullsize.label().contains("Fullsize"));
+        assert!(BoardVariant::Tkl.label().contains("TKL"));
+
+        let mut client = KeystoneClient::new(SimulatedTransport::new(BoardVariant::Tkl));
+        let caps = client.capabilities().unwrap();
+        assert_eq!(caps.variant, BoardVariant::Tkl);
+        assert_eq!(caps.max_scancode, 94);
+
+        let health = client.health().unwrap();
+        assert_eq!(health.unhealthy_keys, 0);
+        assert!(health.mcu_temp_current > 0);
+
+        client.recalibrate(None).unwrap();
+        client.recalibrate(Some(1)).unwrap();
+
+        client.stage_default_thresholds(1400, 1100).unwrap();
+        client.stage_key_override(45, 700, 500).unwrap();
+        assert!(client.stage_key_override(0, 700, 500).is_err());
+        assert!(client.stage_key_override(45, 700, 680).is_err());
+        assert!(client.stage_default_thresholds(500, 600).is_err());
+        assert!(client.stage_default_thresholds(700, 680).is_err());
+        client.cancel().unwrap();
+        assert_eq!(client.persistence, PersistenceState::Saved);
+
+        client.set_audio(false, 128, 3).unwrap();
+        client.preview_audio(3).unwrap();
+
+        let epoch = client.subscribe_telemetry(&[45, 65, 67]).unwrap();
+        assert_eq!(epoch, 2);
+        let frame = client.transport.read_telemetry(50).unwrap().unwrap();
+        assert_eq!(frame.keys.len(), 3);
+        assert!(parse_telemetry_frame(&[0u8; 4]).is_none());
+
+        client.subscribe_telemetry(&[]).unwrap();
+        assert!(client.transport.read_telemetry(50).unwrap().is_none());
+
+        client.enter_dfu().unwrap();
+
+        // DFU manifest error branches
+        assert!(verify_signed_update_for_device(&[0u8; 16], BoardVariant::Fullsize).is_err());
+        let mut bad_magic = vec![0u8; 128];
+        bad_magic[0..8].copy_from_slice(b"BADMAGIC");
+        assert!(verify_signed_update_for_device(&bad_magic, BoardVariant::Fullsize).is_err());
+        let mut truncated = vec![0u8; 128];
+        truncated[0..8].copy_from_slice(b"KIIBLD01");
+        truncated[8..12].copy_from_slice(&TARGET_KEYSTONE_FS.to_le_bytes());
+        truncated[20..24].copy_from_slice(&500u32.to_le_bytes());
+        assert!(verify_signed_update_for_device(&truncated, BoardVariant::Fullsize).is_err());
+
+        // Exercise remaining SimulatedTransport subcommands and status codes
+        let mut sim = SimulatedTransport::new(BoardVariant::Fullsize);
+        assert_eq!(sim.command(CMD_HEALTH, &[1, 0x99]).unwrap(), vec![0x02]);
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x04, 45, 0]).unwrap(),
+            vec![0x00]
+        );
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x05, 0, 100, 2, 0]).unwrap(),
+            vec![0x00]
+        );
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x05, 0, 100, 9, 0]).unwrap(),
+            vec![0x03]
+        );
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x06, 1]).unwrap(),
+            vec![0x00]
+        );
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x06, 9]).unwrap(),
+            vec![0x03]
+        );
+        assert_eq!(sim.command(CMD_SETTINGS, &[1, 0x10]).unwrap(), vec![0x00]);
+        assert_eq!(
+            sim.command(CMD_SETTINGS, &[1, 0x14, 1]).unwrap(),
+            vec![0x00]
+        );
+        assert_eq!(sim.command(CMD_SETTINGS, &[1, 0x99]).unwrap(), vec![0x02]);
+        assert_eq!(sim.command(CMD_AUDIO, &[1, 0x01]).unwrap()[0], 0x00);
+        assert_eq!(sim.command(CMD_AUDIO, &[1, 0x99]).unwrap(), vec![0x02]);
+        assert_eq!(sim.command(0x9999, &[]).unwrap(), vec![0x05]);
+    }
+
+    #[test]
+    fn gamepad_curves_and_profile_error_paths() {
+        let mut travel = BTreeMap::new();
+        travel.insert(45, 2200);
+        travel.insert(66, 1000);
+        travel.insert(65, 2500);
+        travel.insert(67, 500);
+        travel.insert(26, 3000);
+        travel.insert(46, 3500);
+        for curve in [ResponseCurve::Linear, ResponseCurve::Quadratic] {
+            let mapper = AnalogGamepadMapper {
+                config: GamepadConfig {
+                    curve,
+                    ..GamepadConfig::default()
+                },
+            };
+            let rep = mapper.map_frame(&travel, 0x1234);
+            assert_eq!(u16::from_le_bytes([rep[8], rep[9]]), 0x1234);
+        }
+
+        // Profile JSON error paths & manual override fallback
+        assert!(KeystoneProfile::from_json("{}").is_err());
+        let prof_no_app = KeystoneProfile {
+            name: "Default".into(),
+            app_match: None,
+            default_press: 1600,
+            default_release: 1300,
+            key_overrides: BTreeMap::new(),
+            audio_muted: true,
+            audio_preset: 1,
+        };
+        let parsed = KeystoneProfile::from_json(&prof_no_app.to_json()).unwrap();
+        assert_eq!(parsed.app_match, None);
+        let mgr = ProfileManager {
+            default_profile: prof_no_app.clone(),
+            app_profiles: vec![],
+            manual_override: Some("NonExistent".into()),
+        };
+        assert_eq!(mgr.resolve(None).name, "Default");
+    }
 }
