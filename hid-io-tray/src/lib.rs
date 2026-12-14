@@ -1,4 +1,6 @@
-//! Direct HID transport for HID-IO discovery and read-only diagnostics.
+//! Direct HID transport for HID-IO discovery and Keystone host control.
+
+pub mod keystone;
 
 use hidapi::HidApi;
 use std::error::Error;
@@ -14,7 +16,7 @@ pub struct DeviceStatus {
     pub optical: Option<u16>,
 }
 
-fn request(id: u16, data: &[u8]) -> Result<[u8; 65]> {
+pub(crate) fn request(id: u16, data: &[u8]) -> Result<[u8; 65]> {
     if data.len() > 60 {
         return Err("HID-IO command exceeds one report".into());
     }
