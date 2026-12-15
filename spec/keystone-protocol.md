@@ -39,3 +39,31 @@ All existing HID-IO IDs (`0x0000..0x0051`) remain unchanged and compatible.
   (status=`Ok`, proto=`1`, schema=`1`, variant=`Fullsize(1)`, layout=`ANSI(0)`, runtime=`RMK(2)`,
   switch_map_rev=`1`, max_scancode=`115`, full_scale=`4000`, min_hysteresis=`40`,
   max_telemetry_keys=`12`, audio_presets=`4`, flags=`0x000001ff`, dfu_pid=`0x0026`).
+
+
+## Host-Streamed Audio (`0x0065` Subcommands `0x04..0x07`)
+
+Devices advertising `cap_flags::AUDIO_HOST_STREAM` (`1 << 9`) accept real-time PCM audio streamed from a host HID-IO application (e.g., event chimes, notifications, custom clips) mixed with local key sounds:
+
+| Subcommand | Code | Payload | Reply |
+|---|---|---|---|
+| `StreamStart` | `0x04` | `[ver, 0x04, rate_lo, rate_hi, fmt, gain]` (`rate` ∈ `{11025, 22050, 44100}`, `fmt`: `1=PcmU8`, `2=PcmS8`) | `[status]` |
+| `StreamChunk` | `0x05` | `[ver, 0x05, pcm_bytes...]` (up to 48 bytes per packet) | `[status, accepted_lo, accepted_hi, free_lo, free_hi]` |
+| `StreamStop` | `0x06` | `[ver, 0x06]` | `[status]` |
+| `StreamStatus` | `0x07` | `[ver, 0x07]` | `[status, active, rate_lo, rate_hi, fmt, gain, queued_lo, queued_hi, free_lo, free_hi]` |
+
+## Supported Input Club & Hexgears Backlit / LCD Movie Targets (`0x0070..0x0073`)
+
+| Target (`MovieBoardId`) | Topology / Driver | Pixel Format | Pixels / Bytes | Grid | Max FPS |
+|---|---|---|---|---|---|
+| Keystone Fullsize | `RgbMatrix` (2× IS31FL3743B) | `Rgb8 (1)` | 115 | 22×6 | 60 |
+| Keystone TKL | `RgbMatrix` (2× IS31FL3743B) | `Rgb8 (1)` | 94 | 18×6 | 60 |
+| Input Club Kira | `RgbMatrix` (2× IS31FL3733) | `Rgb8 (1)` | 125 (99 keys + 26 underglow) | 19×6 | 45 |
+| Hexgears Gemini Dawn/Dusk | `RgbMatrix` (2× IS31FL3733) | `Rgb8 (1)` | 119 (87 keys + 32 underglow) | 17×6 | 45 |
+| Input Club K-Type | `RgbMatrix` (2× IS31FL3733) | `Rgb8 (1)` | 119 (87 keys + 32 underglow) | 17×6 | 30 |
+| Input Club WhiteFox | `MonoMatrix` (IS31FL3731) | `Mono8 (2)` | 68 | 16×5 | 30 |
+| Infinity 60% LED | `MonoMatrix` (IS31FL3731) | `Mono8 (2)` | 61 | 15×5 | 30 |
+| Infinity ErgoDox Switch Backlight | `MonoMatrix` (IS31FL3731) | `Mono8 (2)` | 38 / half | 9×5 | 30 |
+| Infinity ErgoDox ST7565R LCD | `MonoLcd` (ST7565R) | `Mono1BitPage (5)` | 512 B (128×32, 4 pages) | 128×32 | 30 |
+| Infinity ErgoDox Dual LCD | `MonoLcd` (2× ST7565R) | `Mono1BitPage (5)` | 1024 B (256×32, 4 pages) | 256×32 | 20 |
+| Infinity ErgoDox LCD Backlight | `ZoneRgb` | `ZoneRgb8 (3)` | 1 RGB zone / half | 1×1 | 30 |

@@ -24,6 +24,9 @@ pub const MAX_TELEMETRY_SUBSCRIBED_KEYS: usize = 12;
 /// Maximum pixel bytes carried in a single MovieChunk command payload.
 pub const MAX_MOVIE_CHUNK_BYTES: usize = 48;
 
+/// Maximum PCM audio bytes carried in a single `0x0065` StreamChunk payload.
+pub const MAX_AUDIO_STREAM_CHUNK_BYTES: usize = 48;
+
 /// Explicit status codes returned by all versioned Keystone and Movie commands.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +102,7 @@ pub mod cap_flags {
     pub const RGB_MOVIES: u32 = 1 << 6;
     pub const SIGNED_DFU_HANDOFF: u32 = 1 << 7;
     pub const VIAL_DYNAMIC_KEYMAP: u32 = 1 << 8;
+    pub const AUDIO_HOST_STREAM: u32 = 1 << 9;
 }
 
 /// `h0060` AnalogCapabilities response (24 bytes, little-endian).
@@ -278,15 +282,110 @@ impl TelemetryFrame {
     }
 }
 
+/// `h0065` Audio control & host-streamed PCM subcommands.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AudioSubcmd {
+    GetState = 0x01,
+    SetConfig = 0x02,
+    Preview = 0x03,
+    /// Start or reset a host-streamed PCM audio session:
+    /// `[ver, 0x04, rate_lo, rate_hi, format, gain]`.
+    StreamStart = 0x04,
+    /// Push PCM sample bytes into the device audio ring buffer:
+    /// `[ver, 0x05, pcm_bytes...]`.
+    StreamChunk = 0x05,
+    /// Stop an active host-streamed PCM audio session immediately: `[ver, 0x06]`.
+    StreamStop = 0x06,
+    /// Query host PCM stream buffer fill & error counters: `[ver, 0x07]`.
+    StreamStatus = 0x07,
+}
+
+impl TryFrom<u8> for AudioSubcmd {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            0x01 => Ok(Self::GetState),
+            0x02 => Ok(Self::SetConfig),
+            0x03 => Ok(Self::Preview),
+            0x04 => Ok(Self::StreamStart),
+            0x05 => Ok(Self::StreamChunk),
+            0x06 => Ok(Self::StreamStop),
+            0x07 => Ok(Self::StreamStatus),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Wire sample encoding for `h0065` host-streamed PCM audio.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AudioStreamFormat {
+    /// Unsigned 8-bit PCM (`0..=255`, centered at `128`).
+    PcmU8 = 1,
+    /// Signed 8-bit PCM (`-128..=127`, centered at `0`).
+    PcmS8 = 2,
+}
+
+impl TryFrom<u8> for AudioStreamFormat {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            1 => Ok(Self::PcmU8),
+            2 => Ok(Self::PcmS8),
+            _ => Err(()),
+        }
+    }
+}
+
 /// Movie pixel format advertised in `h0070` (`MovieCapabilities`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum MoviePixelFormat {
     Rgb8 = 1,
     Mono8 = 2,
     ZoneRgb8 = 3,
     GlobalMono8 = 4,
+    /// Page-packed 1-bit graphic monochrome LCD (e.g. Infinity ErgoDox ST7565R 128x32).
+    Mono1BitPage = 5,
 }
+
+/// All Input Club and Hexgears backlit & LCD keyboard targets supported by
+/// the generic HID-IO movie protocol (`0x0070..=0x0073`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum MovieBoardId {
+    KeystoneFullsize = 1,
+    KeystoneTkl = 2,
+    Kira = 3,
+    HexgearsGemini = 4,
+    KType = 5,
+    WhiteFox = 6,
+    Infinity60Led = 7,
+    InfinityErgoDoxBacklight = 8,
+    InfinityErgoDoxLcd = 9,
+    InfinityErgoDoxLcdDual = 10,
+    InfinityErgoDoxLcdBacklight = 11,
+}
+
+/// Complete list of Input Club and Hexgears backlit/LCD movie profiles.
+pub const ALL_MOVIE_BOARDS: [MovieBoardId; 11] = [
+    MovieBoardId::KeystoneFullsize,
+    MovieBoardId::KeystoneTkl,
+    MovieBoardId::Kira,
+    MovieBoardId::HexgearsGemini,
+    MovieBoardId::KType,
+    MovieBoardId::WhiteFox,
+    MovieBoardId::Infinity60Led,
+    MovieBoardId::InfinityErgoDoxBacklight,
+    MovieBoardId::InfinityErgoDoxLcd,
+    MovieBoardId::InfinityErgoDoxLcdDual,
+    MovieBoardId::InfinityErgoDoxLcdBacklight,
+];
 
 /// `h0070` MovieCapabilities reply (16 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +406,44 @@ pub struct MovieCapabilitiesReply {
 
 impl MovieCapabilitiesReply {
     pub const WIRE_LEN: usize = 16;
+
+    /// Construct the verified `h0070` movie capability descriptor for any Input Club
+    /// or Hexgears backlit LED or LCD keyboard target.
+    pub const fn for_board(board: MovieBoardId) -> Self {
+        let (pixel_count, format, max_fps, grid_cols, grid_rows) = match board {
+            MovieBoardId::KeystoneFullsize => (115, MoviePixelFormat::Rgb8 as u8, 60, 22, 6),
+            MovieBoardId::KeystoneTkl => (94, MoviePixelFormat::Rgb8 as u8, 60, 18, 6),
+            MovieBoardId::Kira => (125, MoviePixelFormat::Rgb8 as u8, 45, 19, 6),
+            MovieBoardId::HexgearsGemini => (119, MoviePixelFormat::Rgb8 as u8, 45, 17, 6),
+            MovieBoardId::KType => (119, MoviePixelFormat::Rgb8 as u8, 30, 17, 6),
+            MovieBoardId::WhiteFox => (68, MoviePixelFormat::Mono8 as u8, 30, 16, 5),
+            MovieBoardId::Infinity60Led => (61, MoviePixelFormat::Mono8 as u8, 30, 15, 5),
+            MovieBoardId::InfinityErgoDoxBacklight => (38, MoviePixelFormat::Mono8 as u8, 30, 9, 5),
+            MovieBoardId::InfinityErgoDoxLcd => {
+                (512, MoviePixelFormat::Mono1BitPage as u8, 30, 128, 32)
+            }
+            MovieBoardId::InfinityErgoDoxLcdDual => {
+                (1024, MoviePixelFormat::Mono1BitPage as u8, 20, 255, 32)
+            }
+            MovieBoardId::InfinityErgoDoxLcdBacklight => {
+                (1, MoviePixelFormat::ZoneRgb8 as u8, 30, 1, 1)
+            }
+        };
+        Self {
+            status: StatusCode::Ok,
+            protocol_version: KEYSTONE_PROTOCOL_VERSION,
+            topology_rev: 1,
+            pixel_count,
+            format,
+            max_brightness: 255,
+            max_chunk_bytes: MAX_MOVIE_CHUNK_BYTES as u16,
+            staging_depth: 2,
+            max_fps,
+            grid_cols,
+            grid_rows,
+            reserved: 0,
+        }
+    }
 
     pub fn encode(&self) -> [u8; Self::WIRE_LEN] {
         let mut out = [0u8; Self::WIRE_LEN];
@@ -359,6 +496,11 @@ pub struct SimulatedKeystoneDevice {
     pub audio_muted: bool,
     pub audio_volume: u8,
     pub audio_preset: u8,
+    pub audio_stream_active: bool,
+    pub audio_stream_rate_hz: u16,
+    pub audio_stream_format: u8,
+    pub audio_stream_gain: u8,
+    pub audio_stream_bytes_rx: u32,
     pub adaptive_mode: u8,
     pub telemetry_epoch: u16,
     pub telemetry_seq: u16,
@@ -380,6 +522,11 @@ impl SimulatedKeystoneDevice {
             audio_muted: true,
             audio_volume: 64,
             audio_preset: 1,
+            audio_stream_active: false,
+            audio_stream_rate_hz: 11_025,
+            audio_stream_format: AudioStreamFormat::PcmU8 as u8,
+            audio_stream_gain: 180,
+            audio_stream_bytes_rx: 0,
             adaptive_mode: 0,
             telemetry_epoch: 1,
             telemetry_seq: 0,
@@ -399,6 +546,8 @@ impl SimulatedKeystoneDevice {
             | cap_flags::TELEMETRY_STREAM
             | cap_flags::ADAPTIVE_TYPING
             | cap_flags::RGB_MOVIES
+            | cap_flags::AUDIO_SOUNDS
+            | cap_flags::AUDIO_HOST_STREAM
             | cap_flags::SIGNED_DFU_HANDOFF;
         if self.runtime == FirmwareRuntime::Rmk {
             flags |= cap_flags::VIAL_DYNAMIC_KEYMAP;
@@ -587,17 +736,19 @@ impl SimulatedKeystoneDevice {
             reply[0] = StatusCode::UnsupportedVersion as u8;
             return 1;
         }
-        match payload[1] {
-            0x01 => {
-                // GetState
+        let Ok(subcmd) = AudioSubcmd::try_from(payload[1]) else {
+            reply[0] = StatusCode::InvalidParameter as u8;
+            return 1;
+        };
+        match subcmd {
+            AudioSubcmd::GetState => {
                 reply[0] = StatusCode::Ok as u8;
                 reply[1] = self.audio_muted as u8;
                 reply[2] = self.audio_volume;
                 reply[3] = self.audio_preset;
                 4
             }
-            0x02 if payload.len() >= 5 => {
-                // SetConfig(muted, volume, preset)
+            AudioSubcmd::SetConfig if payload.len() >= 5 => {
                 if payload[4] > 4 {
                     reply[0] = StatusCode::OutOfRange as u8;
                     return 1;
@@ -608,14 +759,64 @@ impl SimulatedKeystoneDevice {
                 reply[0] = StatusCode::Ok as u8;
                 1
             }
-            0x03 if payload.len() >= 3 => {
-                // Preview(preset)
+            AudioSubcmd::Preview if payload.len() >= 3 => {
                 if payload[2] > 4 {
                     reply[0] = StatusCode::OutOfRange as u8;
                     return 1;
                 }
                 reply[0] = StatusCode::Ok as u8;
                 1
+            }
+            AudioSubcmd::StreamStart if payload.len() >= 6 => {
+                let rate = u16::from_le_bytes([payload[2], payload[3]]);
+                let Ok(fmt) = AudioStreamFormat::try_from(payload[4]) else {
+                    reply[0] = StatusCode::InvalidParameter as u8;
+                    return 1;
+                };
+                if !matches!(rate, 11_025 | 22_050 | 44_100) {
+                    reply[0] = StatusCode::OutOfRange as u8;
+                    return 1;
+                }
+                self.audio_stream_active = true;
+                self.audio_stream_rate_hz = rate;
+                self.audio_stream_format = fmt as u8;
+                self.audio_stream_gain = payload[5];
+                self.audio_stream_bytes_rx = 0;
+                reply[0] = StatusCode::Ok as u8;
+                1
+            }
+            AudioSubcmd::StreamChunk if payload.len() > 2 => {
+                if !self.audio_stream_active {
+                    reply[0] = StatusCode::InvalidSession as u8;
+                    return 1;
+                }
+                let data = &payload[2..];
+                if data.len() > MAX_AUDIO_STREAM_CHUNK_BYTES {
+                    reply[0] = StatusCode::OutOfRange as u8;
+                    return 1;
+                }
+                self.audio_stream_bytes_rx =
+                    self.audio_stream_bytes_rx.saturating_add(data.len() as u32);
+                let accepted = data.len() as u16;
+                reply[0] = StatusCode::Ok as u8;
+                reply[1..3].copy_from_slice(&accepted.to_le_bytes());
+                reply[3..5].copy_from_slice(&2048u16.to_le_bytes());
+                5
+            }
+            AudioSubcmd::StreamStop => {
+                self.audio_stream_active = false;
+                reply[0] = StatusCode::Ok as u8;
+                1
+            }
+            AudioSubcmd::StreamStatus => {
+                reply[0] = StatusCode::Ok as u8;
+                reply[1] = self.audio_stream_active as u8;
+                reply[2..4].copy_from_slice(&self.audio_stream_rate_hz.to_le_bytes());
+                reply[4] = self.audio_stream_format;
+                reply[5] = self.audio_stream_gain;
+                reply[6..8].copy_from_slice(&0u16.to_le_bytes());
+                reply[8..10].copy_from_slice(&2048u16.to_le_bytes());
+                10
             }
             _ => {
                 reply[0] = StatusCode::InvalidParameter as u8;
@@ -754,5 +955,107 @@ mod tests {
             (mc.pixel_count, mc.grid_cols, mc.grid_rows, mc.max_fps),
             (115, 22, 6, 30)
         );
+    }
+
+    #[test]
+    fn all_input_club_and_hexgears_movie_board_profiles_roundtrip() {
+        for board in ALL_MOVIE_BOARDS {
+            let caps = MovieCapabilitiesReply::for_board(board);
+            let enc = caps.encode();
+            let dec = MovieCapabilitiesReply::decode(&enc).unwrap();
+            assert_eq!(dec, caps);
+            assert!(dec.pixel_count > 0);
+            assert!(dec.max_fps > 0);
+        }
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::Kira).pixel_count,
+            125
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::HexgearsGemini).pixel_count,
+            119
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::KType).pixel_count,
+            119
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::WhiteFox).pixel_count,
+            68
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::Infinity60Led).pixel_count,
+            61
+        );
+        let lcd = MovieCapabilitiesReply::for_board(MovieBoardId::InfinityErgoDoxLcd);
+        assert_eq!(lcd.format, MoviePixelFormat::Mono1BitPage as u8);
+        assert_eq!(lcd.pixel_count, 512);
+    }
+
+    #[test]
+    fn host_audio_stream_start_chunk_status_stop_roundtrip() {
+        let mut dev =
+            SimulatedKeystoneDevice::new(BoardVariant::KeystoneFullsize, FirmwareRuntime::Rmk);
+        let mut reply = [0u8; 64];
+
+        // Chunk before start fails with InvalidSession
+        assert_eq!(
+            dev.handle_command(
+                0x0065,
+                &[
+                    KEYSTONE_PROTOCOL_VERSION,
+                    AudioSubcmd::StreamChunk as u8,
+                    128,
+                    200
+                ],
+                &mut reply,
+            ),
+            1
+        );
+        assert_eq!(reply[0], StatusCode::InvalidSession as u8);
+
+        // Start 11.025 kHz PcmU8 stream
+        let rate = 11_025u16.to_le_bytes();
+        let start = [
+            KEYSTONE_PROTOCOL_VERSION,
+            AudioSubcmd::StreamStart as u8,
+            rate[0],
+            rate[1],
+            AudioStreamFormat::PcmU8 as u8,
+            200,
+        ];
+        assert_eq!(dev.handle_command(0x0065, &start, &mut reply), 1);
+        assert_eq!(reply[0], StatusCode::Ok as u8);
+
+        // Push 32 bytes of PCM audio
+        let mut chunk = [0u8; 34];
+        chunk[0] = KEYSTONE_PROTOCOL_VERSION;
+        chunk[1] = AudioSubcmd::StreamChunk as u8;
+        chunk[2..].fill(160);
+        assert_eq!(dev.handle_command(0x0065, &chunk, &mut reply), 5);
+        assert_eq!(reply[0], StatusCode::Ok as u8);
+        assert_eq!(u16::from_le_bytes([reply[1], reply[2]]), 32);
+
+        // Query status & stop
+        assert_eq!(
+            dev.handle_command(
+                0x0065,
+                &[KEYSTONE_PROTOCOL_VERSION, AudioSubcmd::StreamStatus as u8],
+                &mut reply,
+            ),
+            10
+        );
+        assert_eq!(reply[0], StatusCode::Ok as u8);
+        assert_eq!(reply[1], 1);
+        assert_eq!(
+            dev.handle_command(
+                0x0065,
+                &[KEYSTONE_PROTOCOL_VERSION, AudioSubcmd::StreamStop as u8],
+                &mut reply,
+            ),
+            1
+        );
+        assert_eq!(reply[0], StatusCode::Ok as u8);
+        assert!(!dev.audio_stream_active);
     }
 }
