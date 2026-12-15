@@ -67,3 +67,22 @@ Devices advertising `cap_flags::AUDIO_HOST_STREAM` (`1 << 9`) accept real-time P
 | Infinity ErgoDox ST7565R LCD | `MonoLcd` (ST7565R) | `Mono1BitPage (5)` | 512 B (128×32, 4 pages) | 128×32 | 30 |
 | Infinity ErgoDox Dual LCD | `MonoLcd` (2× ST7565R) | `Mono1BitPage (5)` | 1024 B (256×32, 4 pages) | 256×32 | 20 |
 | Infinity ErgoDox LCD Backlight | `ZoneRgb` | `ZoneRgb8 (3)` | 1 RGB zone / half | 1×1 | 30 |
+
+
+### Per-Frame LCD RGB Backlight Color (`0x0073 MoviePresent` Optional Trailer)
+
+Displays with an independent RGB backlight (such as the Infinity ErgoDox `ST7565R`
+LCD, whose backlight is driven by three 16-bit `FTM0` PWM channels — 48-bit RGB16)
+advertise `backlight_color_bits = 48` (or `24` for RGB8) in `0x0070 MovieCapabilities`
+byte 14 (`MovieCapabilitiesReply::backlight_color_bits`).
+
+`0x0073 MoviePresent` supports an optional trailing color block so the pixel buffer
+and backlight color update **atomically** on the same frame:
+
+| Trailer Format Tag (`payload[5]`) | Total `0x0073` Length | Payload Layout |
+|---|---|---|
+| *(omitted)* | 5 bytes | `[ver, sid_lo, sid_hi, frame_lo, frame_hi]` (keeps previous backlight color) |
+| `1` (`Rgb8`, 24-bit) | 9 bytes | `[..., 1, r, g, b]` (expanded to 16-bit PWM via `c * 257`) |
+| `2` (`Rgb16`, 48-bit native) | 12 bytes | `[..., 2, r_lo, r_hi, g_lo, g_hi, b_lo, b_hi]` (direct `FTM0_C0V..C2V` PWM) |
+| `3` (`DualRgb8`) | 12 bytes | `[..., 3, l_r, l_g, l_b, r_r, r_g, r_b]` (independent left/right 24-bit colors) |
+| `4` (`DualRgb16`) | 18 bytes | `[..., 4, l_r..l_b (6B), r_r..r_b (6B)]` (independent left/right 48-bit colors) |

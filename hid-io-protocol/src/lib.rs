@@ -604,10 +604,7 @@ impl<const H: usize> HidIoPacketBuffer<H> {
         // Make sure there's actually payload_len available
         trace!(
             "decode_packet: {:?} - ptype({:?}) payload_len({:?}) packet_len({:?})",
-            packet_data,
-            ptype,
-            payload_len,
-            packet_len
+            packet_data, ptype, payload_len, packet_len
         );
         if packet_data_len - 2 < payload_len {
             warn!(
@@ -643,11 +640,15 @@ impl<const H: usize> HidIoPacketBuffer<H> {
         } else {
             // Check for invalid packet type
             if self.data.is_empty() && ptype == HidIoPacketType::Continued {
-                warn!("Dropping. Invalid packet type when initializing buffer, HidIoPacketType::Continued");
+                warn!(
+                    "Dropping. Invalid packet type when initializing buffer, HidIoPacketType::Continued"
+                );
                 return Ok(packet_len);
             }
             if self.data.is_empty() && ptype == HidIoPacketType::NaContinued {
-                warn!("Dropping. Invalid packet type when initializing buffer, HidIoPacketType::NaContinued");
+                warn!(
+                    "Dropping. Invalid packet type when initializing buffer, HidIoPacketType::NaContinued"
+                );
                 return Ok(packet_len);
             }
 
@@ -656,7 +657,11 @@ impl<const H: usize> HidIoPacketBuffer<H> {
                 match ptype {
                     HidIoPacketType::Continued | HidIoPacketType::NaContinued => {}
                     _ => {
-                        warn!("Dropping buffer. Invalid packet type (non-HidIoPacketType::Continued) on a already initialized buffer: {} {}", ptype, self.data.is_empty());
+                        warn!(
+                            "Dropping buffer. Invalid packet type (non-HidIoPacketType::Continued) on a already initialized buffer: {} {}",
+                            ptype,
+                            self.data.is_empty()
+                        );
                         self.clear();
                         return self.decode_packet(packet_data);
                     }

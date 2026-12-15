@@ -21,8 +21,8 @@
 
 // ----- Crates -----
 
-use heapless::spsc::Queue;
 use heapless::Vec;
+use heapless::spsc::Queue;
 
 // ----- Enumerations -----
 

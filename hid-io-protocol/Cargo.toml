@@ -11,7 +11,7 @@ Devices are optimized for Cortex-M devices, but may work for other platforms.
 categories    = ["embedded", "no-std"]
 homepage      = "https://github.com/hid-io/hid-io-core"
 repository    = "https://github.com/hid-io/hid-io-core"
-edition       = "2021"
+edition       = "2024"
 
 
 [lib]

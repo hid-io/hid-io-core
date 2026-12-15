@@ -2061,7 +2061,7 @@ pub trait Commands<
         if !buf.append_payload(&(data.command as u16).to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
-        if !buf.append_payload(unsafe { &data.argument.raw.to_le_bytes() }) {
+        if !buf.append_payload(&unsafe { data.argument.raw }.to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
         buf.done = true;
@@ -2492,7 +2492,7 @@ pub trait Commands<
         if !buf.append_payload(&(data.command as u16).to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
-        if !buf.append_payload(unsafe { &data.argument.raw.to_le_bytes() }) {
+        if !buf.append_payload(&unsafe { data.argument.raw }.to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
 
@@ -2561,7 +2561,7 @@ pub trait Commands<
         if !buf.append_payload(&(data.command as u16).to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
-        if !buf.append_payload(unsafe { &data.argument.raw.to_le_bytes() }) {
+        if !buf.append_payload(&unsafe { data.argument.raw }.to_le_bytes()) {
             return Err(CommandError::DataVecTooSmall);
         }
         if !buf.append_payload(&data.data) {
