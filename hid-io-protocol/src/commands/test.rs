@@ -76,16 +76,16 @@ struct CommandInterface<
 }
 
 impl<
-        const TX: usize,
-        const RX: usize,
-        const N: usize,
-        const H: usize,
-        const HSUB1: usize,
-        const HSUB2: usize,
-        const HSUB4: usize,
-        const S: usize,
-        const ID: usize,
-    > CommandInterface<TX, RX, N, H, HSUB1, HSUB2, HSUB4, S, ID>
+    const TX: usize,
+    const RX: usize,
+    const N: usize,
+    const H: usize,
+    const HSUB1: usize,
+    const HSUB2: usize,
+    const HSUB4: usize,
+    const S: usize,
+    const ID: usize,
+> CommandInterface<TX, RX, N, H, HSUB1, HSUB2, HSUB4, S, ID>
 {
     fn new(
         ids: &[HidIoCommandId],
@@ -184,16 +184,16 @@ impl<
 /// S - Serialization buffer size
 /// ID - Max number of HidIoCommandIds
 impl<
-        const TX: usize,
-        const RX: usize,
-        const N: usize,
-        const H: usize,
-        const HSUB1: usize,
-        const HSUB2: usize,
-        const HSUB4: usize,
-        const S: usize,
-        const ID: usize,
-    > Commands<H, HSUB1, HSUB2, HSUB4, ID>
+    const TX: usize,
+    const RX: usize,
+    const N: usize,
+    const H: usize,
+    const HSUB1: usize,
+    const HSUB2: usize,
+    const HSUB4: usize,
+    const S: usize,
+    const ID: usize,
+> Commands<H, HSUB1, HSUB2, HSUB4, ID>
     for CommandInterface<TX, RX, N, H, HSUB1, HSUB2, HSUB4, S, ID>
 {
     fn default_packet_chunk(&self) -> u32 {

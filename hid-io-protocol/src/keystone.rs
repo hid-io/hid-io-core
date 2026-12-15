@@ -387,6 +387,189 @@ pub const ALL_MOVIE_BOARDS: [MovieBoardId; 11] = [
     MovieBoardId::InfinityErgoDoxLcdBacklight,
 ];
 
+/// Optional per-frame RGB backlight color tag appended to `h0073 MoviePresent`.
+///
+/// Infinity ErgoDox ST7565R LCDs drive their RGB backlight via three 16-bit
+/// `FTM0` PWM channels (48-bit RGB16), while 24-bit RGB8 colors expand cleanly
+/// via `c * 257`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum BacklightColorFormat {
+    /// Single 24-bit RGB color (`[r, g, b]`).
+    Rgb8 = 1,
+    /// Single 48-bit RGB color (`[r_lo, r_hi, g_lo, g_hi, b_lo, b_hi]`, native FTM0 PWM).
+    Rgb16 = 2,
+    /// Independent left + right 24-bit RGB colors (6 bytes) for dual-half LCDs.
+    DualRgb8 = 3,
+    /// Independent left + right 48-bit RGB colors (12 bytes) for dual-half LCDs.
+    DualRgb16 = 4,
+}
+
+impl TryFrom<u8> for BacklightColorFormat {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            1 => Ok(Self::Rgb8),
+            2 => Ok(Self::Rgb16),
+            3 => Ok(Self::DualRgb8),
+            4 => Ok(Self::DualRgb16),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Native 48-bit (3 x 16-bit) RGB backlight color matching Infinity ErgoDox `FTM0_C0V..C2V`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LcdBacklightColor {
+    pub r: u16,
+    pub g: u16,
+    pub b: u16,
+}
+
+impl LcdBacklightColor {
+    pub const fn new(r: u16, g: u16, b: u16) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Expand 24-bit RGB8 into full-range 48-bit RGB16 (`0x00 -> 0x0000`, `0xFF -> 0xFFFF`).
+    pub const fn from_rgb8(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: (r as u16) * 257,
+            g: (g as u16) * 257,
+            b: (b as u16) * 257,
+        }
+    }
+
+    pub const fn to_rgb8(self) -> [u8; 3] {
+        [
+            (self.r >> 8) as u8,
+            (self.g >> 8) as u8,
+            (self.b >> 8) as u8,
+        ]
+    }
+}
+
+/// Optional per-frame RGB backlight update carried in `h0073 MoviePresent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum MovieFrameBacklight {
+    Rgb8([u8; 3]),
+    Rgb16(LcdBacklightColor),
+    DualRgb8([u8; 3], [u8; 3]),
+    DualRgb16(LcdBacklightColor, LcdBacklightColor),
+}
+
+/// `h0073 MoviePresent` request with optional atomic per-frame RGB backlight color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoviePresentRequest {
+    pub protocol_version: u8,
+    pub session_id: u16,
+    pub frame_id: u16,
+    pub backlight: Option<MovieFrameBacklight>,
+}
+
+impl MoviePresentRequest {
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, StatusCode> {
+        let needed = match self.backlight {
+            None => 5,
+            Some(MovieFrameBacklight::Rgb8(_)) => 9,
+            Some(MovieFrameBacklight::Rgb16(_)) | Some(MovieFrameBacklight::DualRgb8(_, _)) => 12,
+            Some(MovieFrameBacklight::DualRgb16(_, _)) => 18,
+        };
+        if out.len() < needed {
+            return Err(StatusCode::OutOfRange);
+        }
+        out[0] = self.protocol_version;
+        out[1..3].copy_from_slice(&self.session_id.to_le_bytes());
+        out[3..5].copy_from_slice(&self.frame_id.to_le_bytes());
+        match self.backlight {
+            None => {}
+            Some(MovieFrameBacklight::Rgb8(rgb)) => {
+                out[5] = BacklightColorFormat::Rgb8 as u8;
+                out[6..9].copy_from_slice(&rgb);
+            }
+            Some(MovieFrameBacklight::Rgb16(c)) => {
+                out[5] = BacklightColorFormat::Rgb16 as u8;
+                out[6..8].copy_from_slice(&c.r.to_le_bytes());
+                out[8..10].copy_from_slice(&c.g.to_le_bytes());
+                out[10..12].copy_from_slice(&c.b.to_le_bytes());
+            }
+            Some(MovieFrameBacklight::DualRgb8(l, r)) => {
+                out[5] = BacklightColorFormat::DualRgb8 as u8;
+                out[6..9].copy_from_slice(&l);
+                out[9..12].copy_from_slice(&r);
+            }
+            Some(MovieFrameBacklight::DualRgb16(l, r)) => {
+                out[5] = BacklightColorFormat::DualRgb16 as u8;
+                out[6..8].copy_from_slice(&l.r.to_le_bytes());
+                out[8..10].copy_from_slice(&l.g.to_le_bytes());
+                out[10..12].copy_from_slice(&l.b.to_le_bytes());
+                out[12..14].copy_from_slice(&r.r.to_le_bytes());
+                out[14..16].copy_from_slice(&r.g.to_le_bytes());
+                out[16..18].copy_from_slice(&r.b.to_le_bytes());
+            }
+        }
+        Ok(needed)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, StatusCode> {
+        if bytes.len() < 5 {
+            return Err(StatusCode::InvalidParameter);
+        }
+        let protocol_version = bytes[0];
+        let session_id = u16::from_le_bytes([bytes[1], bytes[2]]);
+        let frame_id = u16::from_le_bytes([bytes[3], bytes[4]]);
+        let backlight = if bytes.len() > 5 {
+            let fmt = BacklightColorFormat::try_from(bytes[5])
+                .map_err(|_| StatusCode::InvalidParameter)?;
+            let data = &bytes[6..];
+            match fmt {
+                BacklightColorFormat::Rgb8 if data.len() >= 3 => {
+                    Some(MovieFrameBacklight::Rgb8([data[0], data[1], data[2]]))
+                }
+                BacklightColorFormat::Rgb16 if data.len() >= 6 => {
+                    Some(MovieFrameBacklight::Rgb16(LcdBacklightColor::new(
+                        u16::from_le_bytes([data[0], data[1]]),
+                        u16::from_le_bytes([data[2], data[3]]),
+                        u16::from_le_bytes([data[4], data[5]]),
+                    )))
+                }
+                BacklightColorFormat::DualRgb8 if data.len() >= 6 => {
+                    Some(MovieFrameBacklight::DualRgb8(
+                        [data[0], data[1], data[2]],
+                        [data[3], data[4], data[5]],
+                    ))
+                }
+                BacklightColorFormat::DualRgb16 if data.len() >= 12 => {
+                    Some(MovieFrameBacklight::DualRgb16(
+                        LcdBacklightColor::new(
+                            u16::from_le_bytes([data[0], data[1]]),
+                            u16::from_le_bytes([data[2], data[3]]),
+                            u16::from_le_bytes([data[4], data[5]]),
+                        ),
+                        LcdBacklightColor::new(
+                            u16::from_le_bytes([data[6], data[7]]),
+                            u16::from_le_bytes([data[8], data[9]]),
+                            u16::from_le_bytes([data[10], data[11]]),
+                        ),
+                    ))
+                }
+                _ => return Err(StatusCode::InvalidParameter),
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            protocol_version,
+            session_id,
+            frame_id,
+            backlight,
+        })
+    }
+}
+
 /// `h0070` MovieCapabilities reply (16 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MovieCapabilitiesReply {
@@ -401,7 +584,9 @@ pub struct MovieCapabilitiesReply {
     pub max_fps: u8,
     pub grid_cols: u8,
     pub grid_rows: u8,
-    pub reserved: u16,
+    /// Per-frame RGB backlight depth in bits (`0`, `24`, or `48` for Infinity ErgoDox FTM0 RGB16).
+    pub backlight_color_bits: u8,
+    pub reserved: u8,
 }
 
 impl MovieCapabilitiesReply {
@@ -410,23 +595,26 @@ impl MovieCapabilitiesReply {
     /// Construct the verified `h0070` movie capability descriptor for any Input Club
     /// or Hexgears backlit LED or LCD keyboard target.
     pub const fn for_board(board: MovieBoardId) -> Self {
-        let (pixel_count, format, max_fps, grid_cols, grid_rows) = match board {
-            MovieBoardId::KeystoneFullsize => (115, MoviePixelFormat::Rgb8 as u8, 60, 22, 6),
-            MovieBoardId::KeystoneTkl => (94, MoviePixelFormat::Rgb8 as u8, 60, 18, 6),
-            MovieBoardId::Kira => (125, MoviePixelFormat::Rgb8 as u8, 45, 19, 6),
-            MovieBoardId::HexgearsGemini => (119, MoviePixelFormat::Rgb8 as u8, 45, 17, 6),
-            MovieBoardId::KType => (119, MoviePixelFormat::Rgb8 as u8, 30, 17, 6),
-            MovieBoardId::WhiteFox => (68, MoviePixelFormat::Mono8 as u8, 30, 16, 5),
-            MovieBoardId::Infinity60Led => (61, MoviePixelFormat::Mono8 as u8, 30, 15, 5),
-            MovieBoardId::InfinityErgoDoxBacklight => (38, MoviePixelFormat::Mono8 as u8, 30, 9, 5),
+        let (pixel_count, format, max_fps, grid_cols, grid_rows, backlight_color_bits) = match board
+        {
+            MovieBoardId::KeystoneFullsize => (115, MoviePixelFormat::Rgb8 as u8, 60, 22, 6, 0),
+            MovieBoardId::KeystoneTkl => (94, MoviePixelFormat::Rgb8 as u8, 60, 18, 6, 0),
+            MovieBoardId::Kira => (125, MoviePixelFormat::Rgb8 as u8, 45, 19, 6, 0),
+            MovieBoardId::HexgearsGemini => (119, MoviePixelFormat::Rgb8 as u8, 45, 17, 6, 0),
+            MovieBoardId::KType => (119, MoviePixelFormat::Rgb8 as u8, 30, 17, 6, 0),
+            MovieBoardId::WhiteFox => (68, MoviePixelFormat::Mono8 as u8, 30, 16, 5, 0),
+            MovieBoardId::Infinity60Led => (61, MoviePixelFormat::Mono8 as u8, 30, 15, 5, 0),
+            MovieBoardId::InfinityErgoDoxBacklight => {
+                (38, MoviePixelFormat::Mono8 as u8, 30, 9, 5, 0)
+            }
             MovieBoardId::InfinityErgoDoxLcd => {
-                (512, MoviePixelFormat::Mono1BitPage as u8, 30, 128, 32)
+                (512, MoviePixelFormat::Mono1BitPage as u8, 30, 128, 32, 48)
             }
             MovieBoardId::InfinityErgoDoxLcdDual => {
-                (1024, MoviePixelFormat::Mono1BitPage as u8, 20, 255, 32)
+                (1024, MoviePixelFormat::Mono1BitPage as u8, 20, 255, 32, 48)
             }
             MovieBoardId::InfinityErgoDoxLcdBacklight => {
-                (1, MoviePixelFormat::ZoneRgb8 as u8, 30, 1, 1)
+                (1, MoviePixelFormat::ZoneRgb8 as u8, 30, 1, 1, 48)
             }
         };
         Self {
@@ -441,6 +629,7 @@ impl MovieCapabilitiesReply {
             max_fps,
             grid_cols,
             grid_rows,
+            backlight_color_bits,
             reserved: 0,
         }
     }
@@ -458,7 +647,8 @@ impl MovieCapabilitiesReply {
         out[11] = self.max_fps;
         out[12] = self.grid_cols;
         out[13] = self.grid_rows;
-        out[14..16].copy_from_slice(&self.reserved.to_le_bytes());
+        out[14] = self.backlight_color_bits;
+        out[15] = self.reserved;
         out
     }
 
@@ -478,7 +668,8 @@ impl MovieCapabilitiesReply {
             max_fps: bytes[11],
             grid_cols: bytes[12],
             grid_rows: bytes[13],
-            reserved: u16::from_le_bytes([bytes[14], bytes[15]]),
+            backlight_color_bits: bytes[14],
+            reserved: bytes[15],
         })
     }
 }
@@ -604,6 +795,7 @@ impl SimulatedKeystoneDevice {
                     max_fps: 30,
                     grid_cols: cols,
                     grid_rows: 6,
+                    backlight_color_bits: 0,
                     reserved: 0,
                 }
                 .encode();
@@ -1057,5 +1249,53 @@ mod tests {
         );
         assert_eq!(reply[0], StatusCode::Ok as u8);
         assert!(!dev.audio_stream_active);
+    }
+
+    #[test]
+    fn movie_present_per_frame_rgb_backlight_roundtrips() {
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::InfinityErgoDoxLcd)
+                .backlight_color_bits,
+            48
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::InfinityErgoDoxLcdDual)
+                .backlight_color_bits,
+            48
+        );
+        assert_eq!(
+            MovieCapabilitiesReply::for_board(MovieBoardId::KeystoneFullsize).backlight_color_bits,
+            0
+        );
+
+        let cases = [
+            None,
+            Some(MovieFrameBacklight::Rgb8([0x10, 0x80, 0xFF])),
+            Some(MovieFrameBacklight::Rgb16(LcdBacklightColor::new(
+                0x0FFF, 0x1444, 0x0032,
+            ))),
+            Some(MovieFrameBacklight::DualRgb8([255, 0, 0], [0, 255, 0])),
+            Some(MovieFrameBacklight::DualRgb16(
+                LcdBacklightColor::from_rgb8(255, 64, 0),
+                LcdBacklightColor::from_rgb8(0, 128, 255),
+            )),
+        ];
+        for bl in cases {
+            let req = MoviePresentRequest {
+                protocol_version: KEYSTONE_PROTOCOL_VERSION,
+                session_id: 7,
+                frame_id: 42,
+                backlight: bl,
+            };
+            let mut buf = [0u8; 32];
+            let n = req.encode(&mut buf).unwrap();
+            let dec = MoviePresentRequest::decode(&buf[..n]).unwrap();
+            assert_eq!(dec, req);
+        }
+        assert_eq!(
+            LcdBacklightColor::from_rgb8(0x12, 0x80, 0xFF).to_rgb8(),
+            [0x12, 0x80, 0xFF]
+        );
+        assert!(MoviePresentRequest::decode(&[1, 1, 0, 1, 0, 99]).is_err());
     }
 }
