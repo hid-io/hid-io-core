@@ -1,8 +1,9 @@
 //! Cross-platform Keystone HID-IO command-line tool (supports live USB HID-IO and `--simulate`).
 
 use hid_io_tray::keystone::{
-    AnalogGamepadMapper, BoardVariant, GamepadConfig, HidApiTransport, KeystoneClient,
-    KeystoneProfile, KeystoneTransport, SimulatedTransport, verify_signed_update_for_device,
+    AnalogGamepadMapper, AudioStreamFormat, BoardVariant, GamepadConfig, HidApiTransport,
+    KeystoneClient, KeystoneProfile, KeystoneTransport, SimulatedTransport, decode_wav_to_u8_pcm,
+    generate_chime_pcm, verify_signed_update_for_device,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -24,6 +25,7 @@ fn usage() -> ! {
            profile-import <file.json> [--commit]\n\
            audio-set <muted:0|1> <volume:0..255> <preset:0..4>\n\
            audio-preview <preset:1..4>\n\
+           audio-stream <chime|file.wav> [gain:0..255]\n\
            monitor <scancode...> [frames]\n\
            gamepad-demo [frames]\n\
            dfu-verify <signed-image.bin>\n\
@@ -160,6 +162,20 @@ fn run_with_client<T: KeystoneTransport>(
             client.preview_audio(preset)?;
             println!("Triggered audio preview for preset {preset}");
         }
+        "audio-stream" => {
+            if args.len() < 2 {
+                usage();
+            }
+            let gain: u8 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(200);
+            let (rate, pcm) = if args[1] == "chime" {
+                (11_025u16, generate_chime_pcm())
+            } else {
+                let raw = fs::read(&args[1])?;
+                decode_wav_to_u8_pcm(&raw)?
+            };
+            let sent = client.stream_pcm_clip(rate, AudioStreamFormat::PcmU8, gain, &pcm)?;
+            println!("Streamed {sent} PCM bytes at {rate} Hz (gain={gain}) over HID-IO");
+        }
         "monitor" => {
             if args.len() < 2 {
                 usage();
@@ -275,6 +291,7 @@ mod tests {
         .unwrap();
         run(BoardVariant::Fullsize, &["audio-set", "0", "80", "2"]).unwrap();
         run(BoardVariant::Fullsize, &["audio-preview", "2"]).unwrap();
+        run(BoardVariant::Fullsize, &["audio-stream", "chime", "180"]).unwrap();
         run(BoardVariant::Fullsize, &["monitor", "45", "65"]).unwrap();
         run(BoardVariant::Fullsize, &["gamepad-demo", "2"]).unwrap();
         run(BoardVariant::Fullsize, &["dfu-enter"]).unwrap();

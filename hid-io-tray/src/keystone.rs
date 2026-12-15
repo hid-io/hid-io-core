@@ -13,6 +13,162 @@ use std::error::Error;
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const FULL_TRAVEL: u16 = 4000;
+
+pub const MAX_AUDIO_STREAM_CHUNK_BYTES: usize = 48;
+
+/// Explicit status codes returned by Keystone HID-IO commands.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusCode {
+    Ok = 0x00,
+    UnsupportedVersion = 0x01,
+    InvalidParameter = 0x02,
+    OutOfRange = 0x03,
+    InsufficientHysteresis = 0x04,
+    NotSupported = 0x05,
+    InvalidSession = 0x08,
+}
+
+/// `0x0061` Analog health & recalibration subcommands.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthSubcmd {
+    /// Query unhealthy switch count and MCU temperature min/current/max.
+    ReadSummary = 0x01,
+    /// Recalibrate resting baselines for all Hall-effect keys.
+    RecalibrateAll = 0x02,
+    /// Recalibrate resting baseline for one specific scancode.
+    RecalibrateKey = 0x03,
+}
+
+impl TryFrom<u8> for HealthSubcmd {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            0x01 => Ok(Self::ReadSummary),
+            0x02 => Ok(Self::RecalibrateAll),
+            0x03 => Ok(Self::RecalibrateKey),
+            _ => Err(()),
+        }
+    }
+}
+
+/// `0x0062` Settings staging, validation, apply, commit, cancel, and reset subcommands.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSubcmd {
+    /// Read active thresholds, audio config, adaptive mode, and flash generation.
+    ReadActive = 0x01,
+    /// Stage default actuation press/release thresholds (`u16`, `u16`).
+    StageDefaultThresholds = 0x02,
+    /// Stage a per-key actuation override (`scancode`, `press`, `release`).
+    StageKeyOverride = 0x03,
+    /// Clear a per-key actuation override (`scancode`).
+    ClearKeyOverride = 0x04,
+    /// Stage local piezo audio mute/volume/preset settings.
+    StageAudio = 0x05,
+    /// Stage opt-in adaptive typing mode (`0=Off`, `1=Observe`, `2=Assist`).
+    StageAdaptiveMode = 0x06,
+    /// Validate currently staged settings without applying.
+    Validate = 0x10,
+    /// Apply staged settings into volatile RAM only (reverts on reboot).
+    ApplyVolatile = 0x11,
+    /// Apply and persist staged settings to flash (increments generation).
+    CommitPersistent = 0x12,
+    /// Discard staged edits and revert staging buffer to active settings.
+    CancelStaged = 0x13,
+    /// Reset a settings scope (e.g., `1=Thresholds`, `4=FactoryAll`) to defaults.
+    ResetScope = 0x14,
+}
+
+impl TryFrom<u8> for SettingsSubcmd {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            0x01 => Ok(Self::ReadActive),
+            0x02 => Ok(Self::StageDefaultThresholds),
+            0x03 => Ok(Self::StageKeyOverride),
+            0x04 => Ok(Self::ClearKeyOverride),
+            0x05 => Ok(Self::StageAudio),
+            0x06 => Ok(Self::StageAdaptiveMode),
+            0x10 => Ok(Self::Validate),
+            0x11 => Ok(Self::ApplyVolatile),
+            0x12 => Ok(Self::CommitPersistent),
+            0x13 => Ok(Self::CancelStaged),
+            0x14 => Ok(Self::ResetScope),
+            _ => Err(()),
+        }
+    }
+}
+
+/// `0x0065` Piezo audio control and host-streamed PCM subcommands.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioSubcmd {
+    /// Read current local piezo mute, volume, and preset.
+    GetState = 0x01,
+    /// Immediately update local piezo mute, volume, and preset.
+    SetConfig = 0x02,
+    /// Trigger an audible preview of one built-in preset (`1..=4`).
+    PreviewPreset = 0x03,
+    /// Start a host-streamed PCM audio session (`rate_hz`, `format`, `gain`).
+    StreamStart = 0x04,
+    /// Push up to 48 bytes of PCM samples into the keyboard audio ring buffer.
+    StreamChunk = 0x05,
+    /// Stop an active host-streamed PCM audio session immediately.
+    StreamStop = 0x06,
+    /// Query active host PCM stream buffer fill and error counters.
+    StreamStatus = 0x07,
+}
+
+impl TryFrom<u8> for AudioSubcmd {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            0x01 => Ok(Self::GetState),
+            0x02 => Ok(Self::SetConfig),
+            0x03 => Ok(Self::PreviewPreset),
+            0x04 => Ok(Self::StreamStart),
+            0x05 => Ok(Self::StreamChunk),
+            0x06 => Ok(Self::StreamStop),
+            0x07 => Ok(Self::StreamStatus),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Sample encoding for host-streamed `0x0065` PCM audio.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioStreamFormat {
+    /// Unsigned 8-bit PCM (`0..=255`, centered at `128`).
+    PcmU8 = 1,
+    /// Signed 8-bit PCM (`-128..=127`, centered at `0`).
+    PcmS8 = 2,
+}
+
+impl TryFrom<u8> for AudioStreamFormat {
+    type Error = ();
+    fn try_from(v: u8) -> Result<Self, ()> {
+        match v {
+            1 => Ok(Self::PcmU8),
+            2 => Ok(Self::PcmS8),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Live buffer telemetry returned by `0x0065` `AudioSubcmd::StreamStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioStreamStatus {
+    pub active: bool,
+    pub sample_rate_hz: u16,
+    pub format: AudioStreamFormat,
+    pub gain: u8,
+    pub queued_bytes: u16,
+    pub free_bytes: u16,
+}
+
 pub const MIN_HYSTERESIS: u16 = 40;
 
 pub const CMD_CAPABILITIES: u16 = 0x0060;
@@ -200,6 +356,11 @@ pub struct SimulatedTransport {
     pub dfu_entered: bool,
     pub recalibrations: u32,
     pub audio_previews: Vec<u8>,
+    pub audio_stream_active: bool,
+    pub audio_stream_rate_hz: u16,
+    pub audio_stream_format: AudioStreamFormat,
+    pub audio_stream_gain: u8,
+    pub audio_stream_bytes: Vec<u8>,
 }
 
 impl SimulatedTransport {
@@ -227,6 +388,11 @@ impl SimulatedTransport {
             dfu_entered: false,
             recalibrations: 0,
             audio_previews: Vec::new(),
+            audio_stream_active: false,
+            audio_stream_rate_hz: 11_025,
+            audio_stream_format: AudioStreamFormat::PcmU8,
+            audio_stream_gain: 180,
+            audio_stream_bytes: Vec::new(),
         }
     }
 }
@@ -259,114 +425,125 @@ impl KeystoneTransport for SimulatedTransport {
                 out[12..14].copy_from_slice(&MIN_HYSTERESIS.to_le_bytes());
                 out[14] = 12;
                 out[15] = 4;
-                out[16..20].copy_from_slice(&0x01FFu32.to_le_bytes());
+                out[16..20].copy_from_slice(&0x03FFu32.to_le_bytes());
                 out[20..22].copy_from_slice(&dfu_pid.to_le_bytes());
                 Ok(out)
             }
-            CMD_HEALTH => match payload.get(1).copied() {
-                Some(0x01) => {
-                    let mut out = vec![0u8; 9];
+            CMD_HEALTH => match payload
+                .get(1)
+                .copied()
+                .and_then(|v| HealthSubcmd::try_from(v).ok())
+            {
+                Some(HealthSubcmd::ReadSummary) => {
+                    let mut out = vec![StatusCode::Ok as u8; 9];
+                    out[1..3].copy_from_slice(&0u16.to_le_bytes()); // unhealthy key count
                     out[3..5].copy_from_slice(&310u16.to_le_bytes());
                     out[5..7].copy_from_slice(&300u16.to_le_bytes());
                     out[7..9].copy_from_slice(&325u16.to_le_bytes());
                     Ok(out)
                 }
-                Some(0x02) | Some(0x03) => {
+                Some(HealthSubcmd::RecalibrateAll | HealthSubcmd::RecalibrateKey) => {
                     self.recalibrations += 1;
-                    Ok(vec![0x00])
+                    Ok(vec![StatusCode::Ok as u8])
                 }
-                _ => Ok(vec![0x02]),
+                None => Ok(vec![StatusCode::InvalidParameter as u8]),
             },
-            CMD_SETTINGS => match payload.get(1).copied() {
-                Some(0x01) => {
-                    let mut out = vec![0u8; 13];
-                    out[1..3].copy_from_slice(&self.active.default_press.to_le_bytes());
-                    out[3..5].copy_from_slice(&self.active.default_release.to_le_bytes());
-                    out[5] = self.active.audio_muted as u8;
-                    out[6] = self.active.audio_volume;
-                    out[7] = self.active.audio_preset;
-                    out[8] = self.active.adaptive_mode;
-                    out[9..13].copy_from_slice(&self.active.generation.to_le_bytes());
-                    Ok(out)
-                }
-                Some(0x02) if payload.len() >= 6 => {
-                    let p = u16::from_le_bytes([payload[2], payload[3]]);
-                    let r = u16::from_le_bytes([payload[4], payload[5]]);
-                    if p == 0 || p > FULL_TRAVEL || r >= p {
-                        return Ok(vec![0x03]);
+            CMD_SETTINGS => {
+                match payload
+                    .get(1)
+                    .copied()
+                    .and_then(|v| SettingsSubcmd::try_from(v).ok())
+                {
+                    Some(SettingsSubcmd::ReadActive) => {
+                        let mut out = vec![StatusCode::Ok as u8; 13];
+                        out[1..3].copy_from_slice(&self.active.default_press.to_le_bytes());
+                        out[3..5].copy_from_slice(&self.active.default_release.to_le_bytes());
+                        out[5] = self.active.audio_muted as u8;
+                        out[6] = self.active.audio_volume;
+                        out[7] = self.active.audio_preset;
+                        out[8] = self.active.adaptive_mode;
+                        out[9..13].copy_from_slice(&self.active.generation.to_le_bytes());
+                        Ok(out)
                     }
-                    if p - r < MIN_HYSTERESIS {
-                        return Ok(vec![0x04]);
+                    Some(SettingsSubcmd::StageDefaultThresholds) if payload.len() >= 6 => {
+                        let p = u16::from_le_bytes([payload[2], payload[3]]);
+                        let r = u16::from_le_bytes([payload[4], payload[5]]);
+                        if p == 0 || p > FULL_TRAVEL || r >= p {
+                            return Ok(vec![StatusCode::OutOfRange as u8]);
+                        }
+                        if p - r < MIN_HYSTERESIS {
+                            return Ok(vec![StatusCode::InsufficientHysteresis as u8]);
+                        }
+                        self.staged.default_press = p;
+                        self.staged.default_release = r;
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    self.staged.default_press = p;
-                    self.staged.default_release = r;
-                    Ok(vec![0x00])
-                }
-                Some(0x03) if payload.len() >= 8 => {
-                    let sw = u16::from_le_bytes([payload[2], payload[3]]);
-                    let p = u16::from_le_bytes([payload[4], payload[5]]);
-                    let r = u16::from_le_bytes([payload[6], payload[7]]);
-                    if sw == 0 || p == 0 || p > FULL_TRAVEL || r >= p {
-                        return Ok(vec![0x03]);
+                    Some(SettingsSubcmd::StageKeyOverride) if payload.len() >= 8 => {
+                        let sw = u16::from_le_bytes([payload[2], payload[3]]);
+                        let p = u16::from_le_bytes([payload[4], payload[5]]);
+                        let r = u16::from_le_bytes([payload[6], payload[7]]);
+                        if sw == 0 || p == 0 || p > FULL_TRAVEL || r >= p {
+                            return Ok(vec![StatusCode::OutOfRange as u8]);
+                        }
+                        if p - r < MIN_HYSTERESIS {
+                            return Ok(vec![StatusCode::InsufficientHysteresis as u8]);
+                        }
+                        self.overrides.insert(sw, (p, r));
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    if p - r < MIN_HYSTERESIS {
-                        return Ok(vec![0x04]);
+                    Some(SettingsSubcmd::ClearKeyOverride) if payload.len() >= 4 => {
+                        let sw = u16::from_le_bytes([payload[2], payload[3]]);
+                        self.overrides.remove(&sw);
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    self.overrides.insert(sw, (p, r));
-                    Ok(vec![0x00])
-                }
-                Some(0x04) if payload.len() >= 4 => {
-                    let sw = u16::from_le_bytes([payload[2], payload[3]]);
-                    self.overrides.remove(&sw);
-                    Ok(vec![0x00])
-                }
-                Some(0x05) if payload.len() >= 6 => {
-                    if payload[4] > 4 {
-                        return Ok(vec![0x03]);
+                    Some(SettingsSubcmd::StageAudio) if payload.len() >= 6 => {
+                        if payload[4] > 4 {
+                            return Ok(vec![StatusCode::OutOfRange as u8]);
+                        }
+                        self.staged.audio_muted = payload[2] != 0;
+                        self.staged.audio_volume = payload[3];
+                        self.staged.audio_preset = payload[4];
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    self.staged.audio_muted = payload[2] != 0;
-                    self.staged.audio_volume = payload[3];
-                    self.staged.audio_preset = payload[4];
-                    Ok(vec![0x00])
-                }
-                Some(0x06) if payload.len() >= 3 => {
-                    if payload[2] > 2 {
-                        return Ok(vec![0x03]);
+                    Some(SettingsSubcmd::StageAdaptiveMode) if payload.len() >= 3 => {
+                        if payload[2] > 2 {
+                            return Ok(vec![StatusCode::OutOfRange as u8]);
+                        }
+                        self.staged.adaptive_mode = payload[2];
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    self.staged.adaptive_mode = payload[2];
-                    Ok(vec![0x00])
-                }
-                Some(0x10) => Ok(vec![0x00]),
-                Some(0x11) => {
-                    let generation = self.active.generation;
-                    self.active = self.staged.clone();
-                    self.active.generation = generation;
-                    Ok(vec![0x00])
-                }
-                Some(0x12) => {
-                    self.active = self.staged.clone();
-                    self.active.generation += 1;
-                    self.staged.generation = self.active.generation;
-                    let mut out = vec![0x00; 5];
-                    out[1..5].copy_from_slice(&self.active.generation.to_le_bytes());
-                    Ok(out)
-                }
-                Some(0x13) => {
-                    self.staged = self.active.clone();
-                    Ok(vec![0x00])
-                }
-                Some(0x14) if payload.len() >= 3 => {
-                    if matches!(payload[2], 1 | 4) {
-                        self.staged.default_press = 1200;
-                        self.staged.default_release = 1000;
-                        self.staged.audio_muted = true;
+                    Some(SettingsSubcmd::Validate) => Ok(vec![StatusCode::Ok as u8]),
+                    Some(SettingsSubcmd::ApplyVolatile) => {
+                        let generation = self.active.generation;
                         self.active = self.staged.clone();
-                        self.overrides.clear();
+                        self.active.generation = generation;
+                        Ok(vec![StatusCode::Ok as u8])
                     }
-                    Ok(vec![0x00])
+                    Some(SettingsSubcmd::CommitPersistent) => {
+                        self.active = self.staged.clone();
+                        self.active.generation += 1;
+                        self.staged.generation = self.active.generation;
+                        let mut out = vec![StatusCode::Ok as u8; 5];
+                        out[1..5].copy_from_slice(&self.active.generation.to_le_bytes());
+                        Ok(out)
+                    }
+                    Some(SettingsSubcmd::CancelStaged) => {
+                        self.staged = self.active.clone();
+                        Ok(vec![StatusCode::Ok as u8])
+                    }
+                    Some(SettingsSubcmd::ResetScope) if payload.len() >= 3 => {
+                        if matches!(payload[2], 1 | 4) {
+                            self.staged.default_press = 1200;
+                            self.staged.default_release = 1000;
+                            self.staged.audio_muted = true;
+                            self.active = self.staged.clone();
+                            self.overrides.clear();
+                        }
+                        Ok(vec![StatusCode::Ok as u8])
+                    }
+                    _ => Ok(vec![StatusCode::InvalidParameter as u8]),
                 }
-                _ => Ok(vec![0x02]),
-            },
+            }
             CMD_TELEMETRY_CTRL => {
                 let count = payload.get(1).copied().unwrap_or(0) as usize;
                 self.subscribed.clear();
@@ -376,37 +553,86 @@ impl KeystoneTransport for SimulatedTransport {
                 }
                 self.telemetry_epoch = self.telemetry_epoch.wrapping_add(1);
                 self.telemetry_seq = 0;
-                let mut out = vec![0x00; 3];
+                let mut out = vec![StatusCode::Ok as u8; 3];
                 out[1..3].copy_from_slice(&self.telemetry_epoch.to_le_bytes());
                 Ok(out)
             }
-            CMD_AUDIO => match payload.get(1).copied() {
-                Some(0x01) => Ok(vec![
-                    0x00,
+            CMD_AUDIO => match payload
+                .get(1)
+                .copied()
+                .and_then(|v| AudioSubcmd::try_from(v).ok())
+            {
+                Some(AudioSubcmd::GetState) => Ok(vec![
+                    StatusCode::Ok as u8,
                     self.active.audio_muted as u8,
                     self.active.audio_volume,
                     self.active.audio_preset,
                 ]),
-                Some(0x02) if payload.len() >= 5 => {
+                Some(AudioSubcmd::SetConfig) if payload.len() >= 5 => {
                     self.active.audio_muted = payload[2] != 0;
                     self.active.audio_volume = payload[3];
                     self.active.audio_preset = payload[4];
                     self.staged.audio_muted = self.active.audio_muted;
                     self.staged.audio_volume = self.active.audio_volume;
                     self.staged.audio_preset = self.active.audio_preset;
-                    Ok(vec![0x00])
+                    Ok(vec![StatusCode::Ok as u8])
                 }
-                Some(0x03) if payload.len() >= 3 => {
+                Some(AudioSubcmd::PreviewPreset) if payload.len() >= 3 => {
                     self.audio_previews.push(payload[2]);
-                    Ok(vec![0x00])
+                    Ok(vec![StatusCode::Ok as u8])
                 }
-                _ => Ok(vec![0x02]),
+                Some(AudioSubcmd::StreamStart) if payload.len() >= 6 => {
+                    let rate = u16::from_le_bytes([payload[2], payload[3]]);
+                    let Ok(fmt) = AudioStreamFormat::try_from(payload[4]) else {
+                        return Ok(vec![StatusCode::InvalidParameter as u8]);
+                    };
+                    if !matches!(rate, 11_025 | 22_050 | 44_100) {
+                        return Ok(vec![StatusCode::OutOfRange as u8]);
+                    }
+                    self.audio_stream_active = true;
+                    self.audio_stream_rate_hz = rate;
+                    self.audio_stream_format = fmt;
+                    self.audio_stream_gain = payload[5];
+                    self.audio_stream_bytes.clear();
+                    Ok(vec![StatusCode::Ok as u8])
+                }
+                Some(AudioSubcmd::StreamChunk) if payload.len() > 2 => {
+                    if !self.audio_stream_active {
+                        return Ok(vec![StatusCode::InvalidSession as u8]);
+                    }
+                    let data = &payload[2..];
+                    if data.len() > MAX_AUDIO_STREAM_CHUNK_BYTES {
+                        return Ok(vec![StatusCode::OutOfRange as u8]);
+                    }
+                    self.audio_stream_bytes.extend_from_slice(data);
+                    let accepted = data.len() as u16;
+                    let mut out = vec![StatusCode::Ok as u8; 5];
+                    out[1..3].copy_from_slice(&accepted.to_le_bytes());
+                    out[3..5].copy_from_slice(&2048u16.to_le_bytes());
+                    Ok(out)
+                }
+                Some(AudioSubcmd::StreamStop) => {
+                    self.audio_stream_active = false;
+                    Ok(vec![StatusCode::Ok as u8])
+                }
+                Some(AudioSubcmd::StreamStatus) => {
+                    let mut out = vec![StatusCode::Ok as u8; 10];
+                    out[1] = self.audio_stream_active as u8;
+                    out[2..4].copy_from_slice(&self.audio_stream_rate_hz.to_le_bytes());
+                    out[4] = self.audio_stream_format as u8;
+                    out[5] = self.audio_stream_gain;
+                    out[6..8]
+                        .copy_from_slice(&(self.audio_stream_bytes.len() as u16).to_le_bytes());
+                    out[8..10].copy_from_slice(&2048u16.to_le_bytes());
+                    Ok(out)
+                }
+                _ => Ok(vec![StatusCode::InvalidParameter as u8]),
             },
             CMD_FLASH_MODE => {
                 self.dfu_entered = true;
-                Ok(vec![0x00, 0x00])
+                Ok(vec![StatusCode::Ok as u8, 0x00])
             }
-            _ => Ok(vec![0x05]),
+            _ => Ok(vec![StatusCode::NotSupported as u8]),
         }
     }
 
@@ -481,7 +707,7 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
 
     fn check_status(rep: &[u8], op: &str) -> Result<(), Box<dyn Error>> {
         match rep.first().copied() {
-            Some(0x00) => Ok(()),
+            Some(code) if code == StatusCode::Ok as u8 => Ok(()),
             Some(code) => Err(format!("{op} failed with status {code:#04x}").into()),
             None => Err(format!("{op} returned empty reply").into()),
         }
@@ -514,9 +740,10 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn health(&mut self) -> Result<HealthSummary, Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_HEALTH, &[PROTOCOL_VERSION, 0x01])?;
+        let r = self.transport.command(
+            CMD_HEALTH,
+            &[PROTOCOL_VERSION, HealthSubcmd::ReadSummary as u8],
+        )?;
         Self::check_status(&r, "AnalogHealth")?;
         if r.len() < 9 {
             return Err("Truncated health response".into());
@@ -531,10 +758,10 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
 
     pub fn recalibrate(&mut self, scancode: Option<u16>) -> Result<(), Box<dyn Error>> {
         let req = match scancode {
-            None => vec![PROTOCOL_VERSION, 0x02],
+            None => vec![PROTOCOL_VERSION, HealthSubcmd::RecalibrateAll as u8],
             Some(sw) => {
                 let [lo, hi] = sw.to_le_bytes();
-                vec![PROTOCOL_VERSION, 0x03, lo, hi]
+                vec![PROTOCOL_VERSION, HealthSubcmd::RecalibrateKey as u8, lo, hi]
             }
         };
         let r = self.transport.command(CMD_HEALTH, &req)?;
@@ -542,9 +769,10 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn read_settings(&mut self) -> Result<ActiveSettings, Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x01])?;
+        let r = self.transport.command(
+            CMD_SETTINGS,
+            &[PROTOCOL_VERSION, SettingsSubcmd::ReadActive as u8],
+        )?;
         Self::check_status(&r, "ReadActiveSettings")?;
         if r.len() < 13 {
             return Err("Truncated settings response".into());
@@ -567,7 +795,7 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     ) -> Result<(), Box<dyn Error>> {
         let mut req = [0u8; 6];
         req[0] = PROTOCOL_VERSION;
-        req[1] = 0x02;
+        req[1] = SettingsSubcmd::StageDefaultThresholds as u8;
         req[2..4].copy_from_slice(&press.to_le_bytes());
         req[4..6].copy_from_slice(&release.to_le_bytes());
         let r = self.transport.command(CMD_SETTINGS, &req)?;
@@ -584,7 +812,7 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     ) -> Result<(), Box<dyn Error>> {
         let mut req = [0u8; 8];
         req[0] = PROTOCOL_VERSION;
-        req[1] = 0x03;
+        req[1] = SettingsSubcmd::StageKeyOverride as u8;
         req[2..4].copy_from_slice(&scancode.to_le_bytes());
         req[4..6].copy_from_slice(&press.to_le_bytes());
         req[6..8].copy_from_slice(&release.to_le_bytes());
@@ -595,18 +823,20 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn apply(&mut self) -> Result<(), Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x11])?;
+        let r = self.transport.command(
+            CMD_SETTINGS,
+            &[PROTOCOL_VERSION, SettingsSubcmd::ApplyVolatile as u8],
+        )?;
         Self::check_status(&r, "ApplySettings")?;
         self.persistence = PersistenceState::AppliedVolatile;
         Ok(())
     }
 
     pub fn commit(&mut self) -> Result<u32, Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x12])?;
+        let r = self.transport.command(
+            CMD_SETTINGS,
+            &[PROTOCOL_VERSION, SettingsSubcmd::CommitPersistent as u8],
+        )?;
         Self::check_status(&r, "CommitSettings")?;
         if r.len() < 5 {
             return Err("Truncated commit reply".into());
@@ -616,9 +846,10 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     }
 
     pub fn cancel(&mut self) -> Result<(), Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_SETTINGS, &[PROTOCOL_VERSION, 0x13])?;
+        let r = self.transport.command(
+            CMD_SETTINGS,
+            &[PROTOCOL_VERSION, SettingsSubcmd::CancelStaged as u8],
+        )?;
         Self::check_status(&r, "CancelSettings")?;
         self.persistence = PersistenceState::Saved;
         Ok(())
@@ -627,16 +858,113 @@ impl<T: KeystoneTransport> KeystoneClient<T> {
     pub fn set_audio(&mut self, muted: bool, volume: u8, preset: u8) -> Result<(), Box<dyn Error>> {
         let r = self.transport.command(
             CMD_AUDIO,
-            &[PROTOCOL_VERSION, 0x02, u8::from(muted), volume, preset],
+            &[
+                PROTOCOL_VERSION,
+                AudioSubcmd::SetConfig as u8,
+                u8::from(muted),
+                volume,
+                preset,
+            ],
         )?;
         Self::check_status(&r, "SetAudio")
     }
 
     pub fn preview_audio(&mut self, preset: u8) -> Result<(), Box<dyn Error>> {
-        let r = self
-            .transport
-            .command(CMD_AUDIO, &[PROTOCOL_VERSION, 0x03, preset])?;
+        let r = self.transport.command(
+            CMD_AUDIO,
+            &[PROTOCOL_VERSION, AudioSubcmd::PreviewPreset as u8, preset],
+        )?;
         Self::check_status(&r, "PreviewAudio")
+    }
+    /// Start a real-time host PCM audio stream (`rate_hz` in `{11025, 22050, 44100}`).
+    pub fn start_audio_stream(
+        &mut self,
+        sample_rate_hz: u16,
+        format: AudioStreamFormat,
+        gain: u8,
+    ) -> Result<(), Box<dyn Error>> {
+        let [lo, hi] = sample_rate_hz.to_le_bytes();
+        let r = self.transport.command(
+            CMD_AUDIO,
+            &[
+                PROTOCOL_VERSION,
+                AudioSubcmd::StreamStart as u8,
+                lo,
+                hi,
+                format as u8,
+                gain,
+            ],
+        )?;
+        Self::check_status(&r, "StartAudioStream")
+    }
+
+    /// Push up to `MAX_AUDIO_STREAM_CHUNK_BYTES` (48) PCM bytes into the keyboard audio buffer.
+    /// Returns `(accepted_bytes, free_bytes)`.
+    pub fn send_audio_chunk(&mut self, samples: &[u8]) -> Result<(u16, u16), Box<dyn Error>> {
+        if samples.is_empty() || samples.len() > MAX_AUDIO_STREAM_CHUNK_BYTES {
+            return Err("Audio stream chunk must be 1..=48 bytes".into());
+        }
+        let mut req = Vec::with_capacity(2 + samples.len());
+        req.push(PROTOCOL_VERSION);
+        req.push(AudioSubcmd::StreamChunk as u8);
+        req.extend_from_slice(samples);
+        let r = self.transport.command(CMD_AUDIO, &req)?;
+        Self::check_status(&r, "SendAudioChunk")?;
+        if r.len() < 5 {
+            return Err("Truncated audio chunk reply".into());
+        }
+        Ok((
+            u16::from_le_bytes([r[1], r[2]]),
+            u16::from_le_bytes([r[3], r[4]]),
+        ))
+    }
+
+    /// Stop an active host-streamed PCM audio session immediately.
+    pub fn stop_audio_stream(&mut self) -> Result<(), Box<dyn Error>> {
+        let r = self.transport.command(
+            CMD_AUDIO,
+            &[PROTOCOL_VERSION, AudioSubcmd::StreamStop as u8],
+        )?;
+        Self::check_status(&r, "StopAudioStream")
+    }
+
+    /// Query live buffer occupancy for an active host-streamed PCM audio session.
+    pub fn audio_stream_status(&mut self) -> Result<AudioStreamStatus, Box<dyn Error>> {
+        let r = self.transport.command(
+            CMD_AUDIO,
+            &[PROTOCOL_VERSION, AudioSubcmd::StreamStatus as u8],
+        )?;
+        Self::check_status(&r, "AudioStreamStatus")?;
+        if r.len() < 10 {
+            return Err("Truncated audio stream status reply".into());
+        }
+        let format =
+            AudioStreamFormat::try_from(r[4]).map_err(|_| "Unknown audio stream format")?;
+        Ok(AudioStreamStatus {
+            active: r[1] != 0,
+            sample_rate_hz: u16::from_le_bytes([r[2], r[3]]),
+            format,
+            gain: r[5],
+            queued_bytes: u16::from_le_bytes([r[6], r[7]]),
+            free_bytes: u16::from_le_bytes([r[8], r[9]]),
+        })
+    }
+
+    /// Stream an entire PCM clip in 48-byte HID-IO chunks, returning total bytes accepted.
+    pub fn stream_pcm_clip(
+        &mut self,
+        sample_rate_hz: u16,
+        format: AudioStreamFormat,
+        gain: u8,
+        pcm: &[u8],
+    ) -> Result<usize, Box<dyn Error>> {
+        self.start_audio_stream(sample_rate_hz, format, gain)?;
+        let mut total = 0usize;
+        for chunk in pcm.chunks(MAX_AUDIO_STREAM_CHUNK_BYTES) {
+            let (accepted, _free) = self.send_audio_chunk(chunk)?;
+            total += usize::from(accepted);
+        }
+        Ok(total)
     }
 
     pub fn subscribe_telemetry(&mut self, keys: &[u16]) -> Result<u16, Box<dyn Error>> {
@@ -973,6 +1301,92 @@ impl CreativeControlAdapter {
     }
 }
 
+/// Generate a short two-tone notification chime as 11.025 kHz unsigned 8-bit PCM
+/// suitable for event-triggered HID-IO audio streaming.
+pub fn generate_chime_pcm() -> Vec<u8> {
+    let sample_rate = 11_025.0f32;
+    let total = 1100usize; // ~100 ms
+    let mut out = Vec::with_capacity(total);
+    for i in 0..total {
+        let freq = if i < total / 2 { 1760.0f32 } else { 2349.3f32 };
+        let t = i as f32 / sample_rate;
+        let env = 1.0 - (i as f32 / total as f32);
+        let wave = (2.0 * std::f32::consts::PI * freq * t).sin();
+        let val = (128.0 + wave * env * 110.0).clamp(0.0, 255.0) as u8;
+        out.push(val);
+    }
+    out
+}
+
+/// Decode an uncompressed PCM WAV byte slice (8-bit unsigned or 16-bit signed, mono/stereo)
+/// into unsigned 8-bit mono PCM resampled to 11.025 kHz for HID-IO streaming.
+pub fn decode_wav_to_u8_pcm(wav: &[u8]) -> Result<(u16, Vec<u8>), Box<dyn Error>> {
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err("Not a valid RIFF/WAVE file".into());
+    }
+    let mut pos = 12usize;
+    let mut channels = 1u16;
+    let mut src_rate = 11_025u32;
+    let mut bits_per_sample = 8u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let size =
+            u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        pos += 8;
+        if pos + size > wav.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            let audio_fmt = u16::from_le_bytes([wav[pos], wav[pos + 1]]);
+            if audio_fmt != 1 {
+                return Err("Only uncompressed PCM WAV (format=1) is supported".into());
+            }
+            channels = u16::from_le_bytes([wav[pos + 2], wav[pos + 3]]).max(1);
+            src_rate =
+                u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]).max(1);
+            bits_per_sample = u16::from_le_bytes([wav[pos + 14], wav[pos + 15]]);
+        } else if id == b"data" {
+            data_slice = Some(&wav[pos..pos + size]);
+        }
+        pos += size + (size & 1);
+    }
+
+    let raw = data_slice.ok_or("WAV file missing data chunk")?;
+    let mono_src: Vec<u8> = match bits_per_sample {
+        8 => raw
+            .chunks_exact(usize::from(channels))
+            .map(|frame| frame[0])
+            .collect(),
+        16 => raw
+            .chunks_exact(usize::from(channels) * 2)
+            .map(|frame| {
+                let s = i16::from_le_bytes([frame[0], frame[1]]);
+                ((i32::from(s) >> 8) + 128).clamp(0, 255) as u8
+            })
+            .collect(),
+        _ => return Err("Only 8-bit or 16-bit PCM WAV files are supported".into()),
+    };
+
+    let target_rate = if src_rate >= 33_000 {
+        44_100u16
+    } else if src_rate >= 16_500 {
+        22_050u16
+    } else {
+        11_025u16
+    };
+    let out_len =
+        ((mono_src.len() as u64) * u64::from(target_rate) / u64::from(src_rate)).max(1) as usize;
+    let mut resampled = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src_idx = ((i as u64) * u64::from(src_rate) / u64::from(target_rate))
+            .min((mono_src.len().saturating_sub(1)) as u64) as usize;
+        resampled.push(mono_src[src_idx]);
+    }
+    Ok((target_rate, resampled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1223,5 +1637,57 @@ mod tests {
             manual_override: Some("NonExistent".into()),
         };
         assert_eq!(mgr.resolve(None).name, "Default");
+    }
+
+    #[test]
+    fn host_audio_streaming_and_wav_decoder_work_end_to_end() {
+        let mut client = KeystoneClient::new(SimulatedTransport::new(BoardVariant::Fullsize));
+        let chime = generate_chime_pcm();
+        assert!(!chime.is_empty());
+
+        let sent = client
+            .stream_pcm_clip(11_025, AudioStreamFormat::PcmU8, 200, &chime[..96])
+            .unwrap();
+        assert_eq!(sent, 96);
+        let status = client.audio_stream_status().unwrap();
+        assert!(status.active);
+        assert_eq!(status.sample_rate_hz, 11_025);
+        assert_eq!(status.format, AudioStreamFormat::PcmU8);
+        assert_eq!(status.queued_bytes, 96);
+
+        assert!(client.send_audio_chunk(&[]).is_err());
+        assert!(
+            client
+                .start_audio_stream(8_000, AudioStreamFormat::PcmU8, 128)
+                .is_err()
+        );
+        client.stop_audio_stream().unwrap();
+        assert!(!client.audio_stream_status().unwrap().active);
+        assert!(client.send_audio_chunk(&[128, 200]).is_err());
+
+        // Minimal valid 16-bit mono PCM WAV at 22.05 kHz
+        let pcm_samples: [i16; 8] = [0, 8192, 16384, 8192, 0, -8192, -16384, -8192];
+        let data_len = (pcm_samples.len() * 2) as u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&22_050u32.to_le_bytes());
+        wav.extend_from_slice(&(22_050u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for s in pcm_samples {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        let (rate, u8_pcm) = decode_wav_to_u8_pcm(&wav).unwrap();
+        assert_eq!(rate, 22_050);
+        assert_eq!(u8_pcm.len(), 8);
+        assert!(decode_wav_to_u8_pcm(b"NOT_A_WAV").is_err());
     }
 }
