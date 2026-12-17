@@ -17,16 +17,16 @@ name = "hid_io_client"
 
 
 [dependencies]
-capnp        = { version = "0.14" }
-capnp-rpc    = { version = "0.14" }
+capnp        = { version = "0.28" }
+capnp-rpc    = { version = "0.28" }
 futures      = { version = "0.3" }
 hid-io-core  = { version = "^0.1.4", path = "..", default-features = false, features = ["api"] }
 log          = { version = "0.4" }
 rand         = "0.8"
-rustls       = { version = "0.20", features = ["dangerous_configuration"] }
+rustls       = { version = "0.23.46", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 tokio        = { version = "1.18", features = ["net", "rt-multi-thread", "macros", "sync", "time"] }
-tokio-rustls = { version = "0.23" }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-util   = { version = "0.7", features = ["compat"] }
 
 [dev-dependencies]
-clap         = "3.1"
+clap         = { version = "4", features = ["string"] }

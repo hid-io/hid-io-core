@@ -234,7 +234,7 @@ impl<
         Ok(())
     }
     fn supported_id(&self, id: HidIoCommandId) -> bool {
-        self.ids.iter().any(|&i| i == id)
+        self.ids.contains(&id)
     }
 
     fn h0000_supported_ids_cmd(&mut self, _data: h0000::Cmd) -> Result<h0000::Ack<ID>, h0000::Nak> {
@@ -710,8 +710,8 @@ fn h0002_test() {
     for entry in &H0002ENTRIES {
         // Send command
         let mut cmd = h0002::Cmd { data: Vec::new() };
-        for elem in 0..entry.len {
-            cmd.data.push(entry.data[elem]).unwrap();
+        for &item in entry.data.iter().take(entry.len) {
+            cmd.data.push(item).unwrap();
         }
         let send = intf.h0002_test(cmd, false);
         assert!(send.is_ok(), "h0002_test {:?} => {:?}", entry, send);
@@ -731,8 +731,8 @@ fn h0002_test() {
     for entry in &H0002ENTRIES {
         // Send command
         let mut cmd = h0002::Cmd { data: Vec::new() };
-        for elem in 0..entry.len {
-            cmd.data.push(entry.data[elem]).unwrap();
+        for &item in entry.data.iter().take(entry.len) {
+            cmd.data.push(item).unwrap();
         }
         let send = intf.h0002_test(cmd, true);
         assert!(send.is_ok(), "h0002_test(na) {:?} => {:?}", entry, send);

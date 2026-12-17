@@ -31,22 +31,24 @@ use hid_io_client::hidio_capnp;
 use hid_io_client::keyboard_capnp;
 use hid_io_client::setup_logging_lite;
 use rand::Rng;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::io::Write;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub struct KeyboardSubscriberImpl {
     /// Switch matrix (raw, calibration offset)
-    pub hall_effect_switch_data: Vec<Vec<(u16, i16)>>,
-    pub hall_effect_switch_data_cur_strobe: u8,
+    pub hall_effect_switch_data: RefCell<Vec<Vec<(u16, i16)>>>,
+    pub hall_effect_switch_data_cur_strobe: Cell<u8>,
 }
 
 impl keyboard_capnp::keyboard::subscriber::Server for KeyboardSubscriberImpl {
     fn update(
-        &mut self,
+        self: Rc<Self>,
         params: keyboard_capnp::keyboard::subscriber::UpdateParams,
         _results: keyboard_capnp::keyboard::subscriber::UpdateResults,
-    ) -> Promise<(), ::capnp::Error> {
+    ) -> impl core::future::Future<Output = Result<(), ::capnp::Error>> + 'static {
         let signal = pry!(pry!(params.get()).get_signal());
 
         // Only read cli messages
@@ -54,7 +56,7 @@ impl keyboard_capnp::keyboard::subscriber::Server for KeyboardSubscriberImpl {
             match signaltype {
                 hid_io_client::keyboard_capnp::keyboard::signal::data::Which::Cli(cli) => {
                     let cli = cli.unwrap();
-                    print!("{}", cli.get_output().unwrap());
+                    print!("{}", cli.get_output().unwrap().to_str().unwrap());
                     std::io::stdout().flush().unwrap();
                 }
                 hid_io_client::keyboard_capnp::keyboard::signal::data::Which::Manufacturing(
@@ -104,33 +106,38 @@ impl keyboard_capnp::keyboard::subscriber::Server for KeyboardSubscriberImpl {
                                         // Check if header (strobe) or sense data
                                         if pos % 7 == 0 {
                                             let strobe = tmp[0];
+                                            let mut switch_data =
+                                                self.hall_effect_switch_data.borrow_mut();
                                             // Print on full strobe
                                             if strobe == 0 {
                                                 println!("{:?}:{} => ", res.get_cmd(), res.get_arg());
-                                                for (i, data) in self.hall_effect_switch_data.iter().enumerate() {
-                                                print!("{:>4} ", i);
-                                                // Print raw
-                                                for elem in data {
-                                                    print!("{:>4} ", elem.0);
-                                                }
-                                                // Print offset
-                                                for elem in data {
-                                                    print!("{:>4} ", elem.1);
-                                                }
-                                                println!();
+                                                for (i, data) in switch_data.iter().enumerate() {
+                                                    print!("{:>4} ", i);
+                                                    // Print raw
+                                                    for elem in data {
+                                                        print!("{:>4} ", elem.0);
+                                                    }
+                                                    // Print offset
+                                                    for elem in data {
+                                                        print!("{:>4} ", elem.1);
+                                                    }
+                                                    println!();
                                                 }
                                             }
 
-                                            self.hall_effect_switch_data_cur_strobe = strobe;
-                                            if self.hall_effect_switch_data.len() <= strobe as usize {
-                                                self.hall_effect_switch_data
-                                                    .resize(strobe as usize + 1, vec![]);
+                                            self.hall_effect_switch_data_cur_strobe.set(strobe);
+                                            if switch_data.len() <= strobe as usize {
+                                                switch_data.resize(strobe as usize + 1, vec![]);
                                             }
-                                            self.hall_effect_switch_data[strobe as usize] = vec![];
+                                            switch_data[strobe as usize] = vec![];
                                         } else {
                                             let data = u16::from_le_bytes([tmp[0], tmp[1]]);
                                             let offset = i16::from_le_bytes([tmp[2], tmp[3]]);
-                                            self.hall_effect_switch_data[self.hall_effect_switch_data_cur_strobe as usize].push((data, offset));
+                                            self.hall_effect_switch_data.borrow_mut()[self
+                                                .hall_effect_switch_data_cur_strobe
+                                                .get()
+                                                as usize]
+                                                .push((data, offset));
                                         }
                                         tmp.clear();
                                         pos += 1;
@@ -251,7 +258,7 @@ async fn try_main() -> Result<(), capnp::Error> {
             std::process::exit(1);
         }
         let device = device.unwrap();
-        serial = device.get_serial().unwrap().to_string();
+        serial = device.get_serial().unwrap().to_string().unwrap();
 
         // Build subscription callback
         let subscription = capnp_rpc::new_client(KeyboardSubscriberImpl::default());

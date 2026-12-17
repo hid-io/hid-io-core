@@ -21,27 +21,29 @@
 
 extern crate tokio;
 
-use clap::{arg, Arg, Command};
+use clap::{arg, Arg, ArgAction, Command};
 use hid_io_client::built_info;
 use hid_io_client::capnp;
 use hid_io_client::common_capnp::NodeType;
 use hid_io_client::setup_logging_lite;
 use hid_io_client::{hidio_capnp, keyboard_capnp};
 use rand::Rng;
+use std::cell::RefCell;
 use std::io::Write;
+use std::rc::Rc;
 
 struct ManufacturingSubscriber {
     command: u16,
     argument: u16,
-    result: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
+    result: RefCell<Option<tokio::sync::oneshot::Sender<Vec<u8>>>>,
 }
 
 impl keyboard_capnp::keyboard::subscriber::Server for ManufacturingSubscriber {
     fn update(
-        &mut self,
+        self: Rc<Self>,
         params: keyboard_capnp::keyboard::subscriber::UpdateParams,
         _: keyboard_capnp::keyboard::subscriber::UpdateResults,
-    ) -> capnp::capability::Promise<(), capnp::Error> {
+    ) -> impl core::future::Future<Output = Result<(), capnp::Error>> + 'static {
         let result = (|| {
             use keyboard_capnp::keyboard::signal::data::Which;
             let signal = params.get()?.get_signal()?.get_data().which()?;
@@ -49,7 +51,7 @@ impl keyboard_capnp::keyboard::subscriber::Server for ManufacturingSubscriber {
                 let result = result?;
                 if result.get_cmd()? as u16 + 1 == self.command && result.get_arg() == self.argument
                 {
-                    if let Some(sender) = self.result.take() {
+                    if let Some(sender) = self.result.borrow_mut().take() {
                         let _ = sender.send(result.get_data()?.iter().collect());
                     }
                 }
@@ -86,22 +88,23 @@ async fn try_main() -> Result<(), capnp::Error> {
 
     // Parse arguments
     let matches = Command::new("hid-io-core tool")
-        .version(version_info.as_str())
+        .version(version_info)
         .author(built_info::PKG_AUTHORS)
-        .about(format!("\n{}", built_info::PKG_DESCRIPTION).as_str())
-        .after_help(after_info.as_str())
+        .about(format!("\n{}", built_info::PKG_DESCRIPTION))
+        .after_help(after_info)
         .arg(
             Arg::new("serial")
                 .short('s')
                 .long("serial")
                 .value_name("SERIAL")
                 .help("Serial number of device (may include spaces, remember to quote).")
-                .takes_value(true),
+                .action(ArgAction::Set),
         )
         .arg(
             Arg::new("list")
                 .short('l')
                 .long("list")
+                .action(ArgAction::SetTrue)
                 .help("Lists currently connected hid-io enabled devices."),
         )
         .subcommand(Command::new("flash").about("Attempt to enable flash mode on device"))
@@ -114,7 +117,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                     Arg::new("cmd")
                         .short('c')
                         .long("cmd")
-                        .takes_value(true)
+                        .value_parser(clap::value_parser!(u16))
                         .required(true)
                         .help("Manufacturing command ID (16-bit integer)"),
                 )
@@ -122,11 +125,16 @@ async fn try_main() -> Result<(), capnp::Error> {
                     Arg::new("arg")
                         .short('a')
                         .long("arg")
-                        .takes_value(true)
+                        .value_parser(clap::value_parser!(u16))
                         .required(true)
                         .help("Manufacturing command arg (16-bit integer)"),
                 )
-                .arg(Arg::new("wait").long("wait").takes_value(true).help("Seconds to wait for the matching manufacturing result")),
+                .arg(
+                    Arg::new("wait")
+                        .long("wait")
+                        .value_parser(clap::value_parser!(u64))
+                        .help("Seconds to wait for the matching manufacturing result"),
+                ),
         )
         .subcommand(
             Command::new("pixel")
@@ -196,7 +204,7 @@ async fn try_main() -> Result<(), capnp::Error> {
                     Arg::new("data")
                         .short('d')
                         .long("data")
-                        .takes_value(true)
+                        .action(ArgAction::Set)
                         .required(true)
                         .help("Taken as a string, used as a byte array"),
                 ),
@@ -226,7 +234,7 @@ async fn try_main() -> Result<(), capnp::Error> {
     let nodes = nodes_resp.get()?.get_nodes()?;
 
     // List device nodes
-    if matches.is_present("list") {
+    if matches.get_flag("list") {
         let devices: Vec<_> = nodes
             .iter()
             .filter(|n| {
@@ -244,7 +252,7 @@ async fn try_main() -> Result<(), capnp::Error> {
     // Serial is used to specify the device (if necessary)
     let mut serial = "".to_string();
 
-    let nid = match matches.value_of("serial") {
+    let nid = match matches.get_one::<String>("serial") {
         Some(n) => {
             serial = n.to_string();
 
@@ -377,7 +385,11 @@ async fn try_main() -> Result<(), capnp::Error> {
 
                 let ids = id_resp.get().unwrap().get_ids().unwrap();
                 for id in ids {
-                    println!("{}: {}", id.get_uid(), id.get_name().unwrap());
+                    println!(
+                        "{}: {}",
+                        id.get_uid(),
+                        id.get_name().unwrap().to_str().unwrap()
+                    );
                 }
             }
         }
@@ -409,13 +421,16 @@ async fn try_main() -> Result<(), capnp::Error> {
                     info.get_hidio_minor_version(),
                     info.get_hidio_patch_version()
                 );
-                println!("Device Name:      {}", info.get_device_name()?);
-                println!("Device Vendor:    {}", info.get_device_vendor()?);
-                println!("Device Serial:    {}", info.get_device_serial()?);
-                println!("Device Version:   {}", info.get_device_version()?);
-                println!("Device MCU:       {}", info.get_device_mcu()?);
-                println!("Firmware Name:    {}", info.get_firmware_name()?);
-                println!("Firmware Version: {}", info.get_firmware_version()?);
+                println!("Device Name:      {}", info.get_device_name()?.to_str()?);
+                println!("Device Vendor:    {}", info.get_device_vendor()?.to_str()?);
+                println!("Device Serial:    {}", info.get_device_serial()?.to_str()?);
+                println!("Device Version:   {}", info.get_device_version()?.to_str()?);
+                println!("Device MCU:       {}", info.get_device_mcu()?.to_str()?);
+                println!("Firmware Name:    {}", info.get_firmware_name()?.to_str()?);
+                println!(
+                    "Firmware Version: {}",
+                    info.get_firmware_version()?.to_str()?
+                );
             }
         }
         Some(("manufacturing", submatches)) => {
@@ -426,23 +441,16 @@ async fn try_main() -> Result<(), capnp::Error> {
                 let node = node?;
 
                 // Retrieve arguments
-                let cmd = submatches
-                    .value_of_t::<u16>("cmd")
-                    .map_err(|error| capnp::Error::failed(error.to_string()))?;
-                let arg = submatches
-                    .value_of_t::<u16>("arg")
-                    .map_err(|error| capnp::Error::failed(error.to_string()))?;
-                let subscription = if submatches.is_present("wait") {
-                    let seconds = submatches
-                        .value_of_t::<u64>("wait")
-                        .map_err(|error| capnp::Error::failed(error.to_string()))?;
+                let cmd = *submatches.get_one::<u16>("cmd").unwrap();
+                let arg = *submatches.get_one::<u16>("arg").unwrap();
+                let subscription = if let Some(&seconds) = submatches.get_one::<u64>("wait") {
                     let (sender, receiver) = tokio::sync::oneshot::channel();
                     let mut request = node.subscribe_request();
                     let mut params = request.get();
                     params.set_subscriber(capnp_rpc::new_client(ManufacturingSubscriber {
                         command: cmd,
                         argument: arg,
-                        result: Some(sender),
+                        result: RefCell::new(Some(sender)),
                     }));
                     params.init_options(1).get(0).set_type(
                         keyboard_capnp::keyboard::SubscriptionOptionType::ManufacturingResult,
@@ -760,7 +768,7 @@ async fn try_main() -> Result<(), capnp::Error> {
             {
                 let node = node?;
 
-                let data_cmd = submatches.value_of("data").unwrap().as_bytes();
+                let data_cmd = submatches.get_one::<String>("data").unwrap().as_bytes();
 
                 let test_resp = {
                     // Cast/transform keyboard node to a hidio node

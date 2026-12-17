@@ -84,14 +84,14 @@ vhid = [
 
 [build-dependencies]
 built           = { version = "0.6", features = ["git2", "chrono"] }
-capnpc          = { version = "0.14", optional = true }
+capnpc          = { version = "0.28", optional = true }
 rustc_version   = "0.2"
 
 
 [dependencies]
-capnp           = { version = "0.14", optional = true }
-capnp-rpc       = { version = "0.14", optional = true }
-clap            = "3.1"
+capnp           = { version = "0.28", optional = true }
+capnp-rpc       = { version = "0.28", optional = true }
+clap            = { version = "4", features = ["string"] }
 ctrlc           = "3.2"
 lazy_static     = "1.4"
 flexi_logger    = { version = "0.25" }
@@ -110,14 +110,13 @@ regex           = { version = "1.8", optional = true }
 sys-info        = "0.9"
 tempfile        = { version = "3.6", optional = true }
 tokio           = { version = "1.18", features = ["net", "rt-multi-thread", "macros", "sync", "time"] }
-tokio-rustls    = { version = "0.23", optional = true }
+tokio-rustls    = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"], optional = true }
 tokio-stream    = { version = "0.1", features = ["sync"], optional = true }
 tokio-util      = { version = "0.7", optional = true, features = ["compat"] }
 
 
 [dev-dependencies]
 rand            = "0.8"
-webpki          = "0.22"
 
 
 [dev-dependencies.cargo-husky]
