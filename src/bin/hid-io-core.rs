@@ -88,11 +88,11 @@ fn start() {
 
         // Process command-line arguments
         // Most of the information is generated from Cargo.toml using built crate (build.rs)
-        Command::new(built_info::PKG_NAME.to_string())
-            .version(version_info.as_str())
+        Command::new(built_info::PKG_NAME)
+            .version(version_info)
             .author(built_info::PKG_AUTHORS)
-            .about(format!("\n{}", built_info::PKG_DESCRIPTION).as_str())
-            .after_help(after_info.as_str())
+            .about(format!("\n{}", built_info::PKG_DESCRIPTION))
+            .after_help(after_info)
             .get_matches();
 
         // Start initialization

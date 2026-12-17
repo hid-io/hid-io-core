@@ -30,9 +30,11 @@ use hid_io_client::hidio_capnp::hid_io;
 use hid_io_client::setup_logging_lite;
 use hid_io_client::HidIoCommandId;
 use rand::Rng;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::fmt::Write;
+use std::rc::Rc;
 
 struct Node {
     type_: NodeType,
@@ -41,13 +43,13 @@ struct Node {
 }
 
 struct NodesSubscriberImpl {
-    nodes_lookup: HashMap<u64, Node>,
+    nodes_lookup: RefCell<HashMap<u64, Node>>,
     start_time: std::time::Instant,
 }
 
 impl NodesSubscriberImpl {
     fn new() -> NodesSubscriberImpl {
-        let nodes_lookup: HashMap<u64, Node> = HashMap::new();
+        let nodes_lookup: RefCell<HashMap<u64, Node>> = RefCell::new(HashMap::new());
         let start_time = std::time::Instant::now();
 
         NodesSubscriberImpl {
@@ -56,7 +58,8 @@ impl NodesSubscriberImpl {
         }
     }
 
-    fn format_packet(&mut self, packet: hid_io::packet::Reader<'_>) -> String {
+    fn format_packet(&self, packet: hid_io::packet::Reader<'_>) -> String {
+        let nodes_lookup = self.nodes_lookup.borrow();
         let mut datastr = "".to_string();
         for b in packet.get_data().unwrap().iter() {
             write!(datastr, "{:02x}", b).unwrap();
@@ -65,7 +68,7 @@ impl NodesSubscriberImpl {
         let src = packet.get_src();
         let src_node_type = if src == 0 {
             "All".to_string()
-        } else if let Some(n) = self.nodes_lookup.get(&src) {
+        } else if let Some(n) = nodes_lookup.get(&src) {
             format!("{:?}", n.type_)
         } else {
             format!("{:?}", NodeType::Unknown)
@@ -74,7 +77,7 @@ impl NodesSubscriberImpl {
         let dst = packet.get_dst();
         let dst_node_type = if dst == 0 {
             "All".to_string()
-        } else if let Some(n) = self.nodes_lookup.get(&dst) {
+        } else if let Some(n) = nodes_lookup.get(&dst) {
             format!("{:?}", n.type_)
         } else {
             format!("{:?}", NodeType::Unknown)
@@ -114,22 +117,33 @@ impl NodesSubscriberImpl {
 
 impl hid_io::nodes_subscriber::Server for NodesSubscriberImpl {
     fn nodes_update(
-        &mut self,
+        self: Rc<Self>,
         params: hid_io::nodes_subscriber::NodesUpdateParams,
         _results: hid_io::nodes_subscriber::NodesUpdateResults,
-    ) -> Promise<(), capnp::Error> {
+    ) -> impl core::future::Future<Output = Result<(), capnp::Error>> + 'static {
         // Re-create nodes_lookup on each update
-        self.nodes_lookup = HashMap::new();
+        let mut nodes_lookup = self.nodes_lookup.borrow_mut();
+        nodes_lookup.clear();
 
         println!("nodes_update: ");
         for n in capnp_rpc::pry!(capnp_rpc::pry!(params.get()).get_nodes()) {
             println!("{} - {}", n.get_id(), hid_io_client::format_node(n));
-            self.nodes_lookup.insert(
+            nodes_lookup.insert(
                 n.get_id(),
                 Node {
                     type_: n.get_type().unwrap(),
-                    _name: n.get_name().unwrap_or("").to_string(),
-                    _serial: n.get_serial().unwrap_or("").to_string(),
+                    _name: n
+                        .get_name()
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .unwrap_or("")
+                        .to_string(),
+                    _serial: n
+                        .get_serial()
+                        .ok()
+                        .and_then(|s| s.to_str().ok())
+                        .unwrap_or("")
+                        .to_string(),
                 },
             );
         }
@@ -137,10 +151,10 @@ impl hid_io::nodes_subscriber::Server for NodesSubscriberImpl {
     }
 
     fn hidio_watcher(
-        &mut self,
+        self: Rc<Self>,
         params: hid_io::nodes_subscriber::HidioWatcherParams,
         _results: hid_io::nodes_subscriber::HidioWatcherResults,
-    ) -> Promise<(), capnp::Error> {
+    ) -> impl core::future::Future<Output = Result<(), capnp::Error>> + 'static {
         println!(
             "{}",
             self.format_packet(capnp_rpc::pry!(capnp_rpc::pry!(params.get()).get_packet()))

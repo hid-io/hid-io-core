@@ -4,8 +4,6 @@
 [![macOS Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20macOS/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
 [![Windows Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20Windows/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
 [![Doc Status](https://github.com/hid-io/hid-io-core/workflows/Rust%20Doc%20Deploy/badge.svg)](https://github.com/hid-io/hid-io-core/actions)
-[![Total alerts](https://img.shields.io/lgtm/alerts/g/hid-io/hid-io-core.svg?logo=lgtm&logoWidth=18)](https://lgtm.com/projects/g/hid-io/hid-io-core/alerts/)
-[![Language grade: Python](https://img.shields.io/lgtm/grade/python/g/hid-io/hid-io-core.svg?logo=lgtm&logoWidth=18)](https://lgtm.com/projects/g/hid-io/hid-io-core/context:python)
 
 [![docs.rs](https://docs.rs/hid-io-core/badge.svg)](https://docs.rs/hid-io-core)
 [![Crates.io](https://img.shields.io/crates/v/hid-io-core.svg)](https://crates.io/crates/hid-io-core)
@@ -122,19 +120,104 @@ version
 :
 ```
 
-## Dependencies
+## Dependencies & Build Instructions
 
-* Rust nightly (may relax over time)
-* capnproto >= 0.7.0
+* Rust toolchain (`rustup`, nightly for the daemon workspace; stable works for `hid-io-protocol` and `hid-io-tray`)
+* Cap'n Proto compiler (`capnp` >= 0.7.0)
 
-### i686-pc-windows-gnu Dependencies
+### Ubuntu / Debian
 
-* `make` must be path
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  capnproto \
+  clang \
+  libclang-dev \
+  libevdev-dev \
+  libudev-dev \
+  libwayland-dev \
+  libx11-dev \
+  libxcb-xkb-dev \
+  libxkbcommon-dev \
+  libxkbcommon-x11-dev \
+  libxtst-dev \
+  llvm \
+  ninja-build
+```
+
+For `hid-io-tray` qualification on Linux, also install `dbus-daemon`.
+
+### Fedora / RHEL
+
+```bash
+sudo dnf install -y \
+  capnproto \
+  clang \
+  clang-devel \
+  libevdev-devel \
+  systemd-devel \
+  wayland-devel \
+  libX11-devel \
+  libXtst-devel \
+  libxcb-devel \
+  libxkbcommon-devel \
+  libxkbcommon-x11-devel \
+  llvm \
+  ninja-build
+```
+
+### Arch Linux
+
+```bash
+sudo pacman -S --needed \
+  capnproto \
+  clang \
+  libevdev \
+  systemd-libs \
+  wayland \
+  libx11 \
+  libxtst \
+  libxcb \
+  libxkbcommon \
+  libxkbcommon-x11 \
+  llvm \
+  ninja
+```
+
+### macOS
+
+```bash
+brew install capnp
+```
+
+### Windows
+
+```powershell
+choco install capnproto
+```
+
+### Cross-compiling for Windows from Linux (`x86_64-pc-windows-gnu`)
+
+```bash
+sudo apt-get install -y capnproto mingw-w64
+rustup target add x86_64-pc-windows-gnu
+cargo build --all --target x86_64-pc-windows-gnu
+```
+
+### Python Client (`python/`)
+
+```bash
+cd python
+python -m pip install . pytest
+python -m pytest -vvv
+```
 
 ## Building
 
 ```bash
-cargo build
+cargo build --all
+# Optional standalone tray / Keystone CLI client:
+(cd hid-io-tray && cargo build --release)
 ```
 
 ## Testing
@@ -158,12 +241,13 @@ cargo test
 
 ## Supported Keyboard Firmware
 
-* [kiibohd](https://github.com/kiibohd/controller) (KLL) - **In Progress**
+* [kiibohd-firmware](https://github.com/kiibohd/kiibohd-firmware) (Rust RTIC & RMK)
+* [kiibohd/controller](https://github.com/kiibohd/controller) (C / KLL)
 
 ## Contributing
 
-* Please run `cargo test` before submitting a pull-request
-* Travis will fail any commits that do not pass all tests
+* Please run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all` before submitting a pull-request
+* GitHub Actions CI runs checks across Linux, macOS, Windows, and `x86_64-pc-windows-gnu`
 
 ## Debugging
 

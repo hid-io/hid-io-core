@@ -44,22 +44,49 @@ use tokio_rustls::{rustls::ClientConfig, TlsConnector};
 const LISTEN_ADDR: &str = "localhost:7185";
 
 mod danger {
-    use std::time::SystemTime;
-    use tokio_rustls::rustls::{Certificate, ServerName};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 
-    pub struct NoCertificateVerification {}
+    #[derive(Debug)]
+    pub struct NoCertificateVerification;
 
-    impl rustls::client::ServerCertVerifier for NoCertificateVerification {
+    impl ServerCertVerifier for NoCertificateVerification {
         fn verify_server_cert(
             &self,
-            _end_entity: &Certificate,
-            _intermediates: &[Certificate],
-            _server_name: &ServerName,
-            _scts: &mut dyn Iterator<Item = &[u8]>,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
             _ocsp_response: &[u8],
-            _now: SystemTime,
-        ) -> Result<rustls::client::ServerCertVerified, rustls::Error> {
-            Ok(rustls::client::ServerCertVerified::assertion())
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
+            provider
+                .signature_verification_algorithms
+                .supported_schemes()
         }
     }
 }
@@ -68,8 +95,14 @@ pub fn format_node(node: hid_io_core::common_capnp::destination::Reader<'_>) -> 
     format!(
         "{}: {} ({})",
         node.get_type().unwrap(),
-        node.get_name().unwrap_or(""),
-        node.get_serial().unwrap_or(""),
+        node.get_name()
+            .ok()
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or(""),
+        node.get_serial()
+            .ok()
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or(""),
     )
 }
 
@@ -123,7 +156,7 @@ pub struct HidioConnection {
     /// TLS connection used for hid-io-core connection
     connector: TlsConnector,
     /// TLS server name used for hid-io-core connection
-    domain: rustls::ServerName,
+    domain: rustls::pki_types::ServerName<'static>,
     /// Cleanup handle for rpc_system
     rpc_disconnector: Option<Disconnector<rpc_twoparty_capnp::Side>>,
 }
@@ -135,13 +168,17 @@ impl HidioConnection {
             .next()
             .expect("Could not parse address");
 
-        let config = ClientConfig::builder()
-            .with_safe_defaults()
-            .with_custom_certificate_verifier(Arc::new(danger::NoCertificateVerification {}))
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let config = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(danger::NoCertificateVerification))
             .with_no_client_auth();
         let connector = TlsConnector::from(Arc::new(config));
 
-        let domain = rustls::ServerName::try_from("localhost").unwrap();
+        let domain = rustls::pki_types::ServerName::try_from("localhost").unwrap();
 
         Ok(Self {
             addr,
@@ -173,10 +210,10 @@ impl HidioConnection {
                 Ok(stream) => stream,
                 Err(e) => {
                     if !retry {
-                        return Err(::capnp::Error {
-                            kind: ::capnp::ErrorKind::Failed,
-                            description: format!("Failed to connect ({}): {}", self.addr, e),
-                        });
+                        return Err(::capnp::Error::failed(format!(
+                            "Failed to connect ({}): {}",
+                            self.addr, e
+                        )));
                     }
                     warn!("Failed to connect ({}): {}", self.addr, e);
                     tokio::time::sleep(retry_delay).await;
@@ -207,15 +244,15 @@ impl HidioConnection {
         let request = hidio_server.version_request();
         let response = request.send().promise.await?;
         let value = response.get().unwrap().get_version().unwrap();
-        debug!("Version: {}", value.get_version().unwrap());
-        debug!("Buildtime: {}", value.get_buildtime().unwrap());
-        debug!("Serverarch: {}", value.get_serverarch().unwrap());
+        debug!("Version: {}", value.get_version().unwrap().to_str()?);
+        debug!("Buildtime: {}", value.get_buildtime().unwrap().to_str()?);
+        debug!("Serverarch: {}", value.get_serverarch().unwrap().to_str()?);
 
         let request = hidio_server.key_request();
         let response = request.send().promise.await?;
         let value = response.get().unwrap().get_key().unwrap();
-        let basic_key_path = value.get_basic_key_path().unwrap().to_string();
-        let auth_key_path = value.get_auth_key_path().unwrap().to_string();
+        let basic_key_path = value.get_basic_key_path().unwrap().to_string()?;
+        let auth_key_path = value.get_auth_key_path().unwrap().to_string()?;
         debug!("Basic Key Path: {}", basic_key_path);
         debug!("Auth Key Path: {}", auth_key_path);
 

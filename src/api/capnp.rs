@@ -44,7 +44,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tokio_rustls::{
-    rustls::{Certificate, PrivateKey, ServerConfig},
+    rustls::{
+        pki_types::{CertificateDer, PrivateKeyDer},
+        ServerConfig,
+    },
     TlsAcceptor,
 };
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
@@ -183,7 +186,7 @@ impl HidIoServerImpl {
     }
 
     fn create_connection(
-        &mut self,
+        &self,
         mut node: Endpoint,
         auth: AuthLevel,
     ) -> hidio_capnp::hid_io::Client {
@@ -211,24 +214,23 @@ impl HidIoServerImpl {
 
 impl hidio_capnp::hid_io_server::Server for HidIoServerImpl {
     fn basic(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::hid_io_server::BasicParams,
         mut results: hidio_capnp::hid_io_server::BasicResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let info = pry!(pry!(params.get()).get_info());
         let key = pry!(pry!(params.get()).get_key());
         let mut node = Endpoint::new(info.get_type().unwrap(), info.get_id());
         node.set_hidio_params(
-            info.get_name().unwrap().to_string(),
-            info.get_serial().unwrap().to_string(),
+            info.get_name().unwrap().to_str().unwrap().to_string(),
+            info.get_serial().unwrap().to_str().unwrap().to_string(),
         );
 
         // Verify incoming basic key
-        if key != self.basic_key {
-            return Promise::err(Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Authentication denied (basic)".to_string(),
-            });
+        if pry!(key.to_str()) != self.basic_key {
+            return Promise::err(capnp::Error::failed(
+                "Authentication denied (basic)".to_string(),
+            ));
         }
 
         // Either re-use a capnp node or create a new one
@@ -239,24 +241,23 @@ impl hidio_capnp::hid_io_server::Server for HidIoServerImpl {
     }
 
     fn auth(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::hid_io_server::AuthParams,
         mut results: hidio_capnp::hid_io_server::AuthResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let info = pry!(pry!(params.get()).get_info());
         let key = pry!(pry!(params.get()).get_key());
         let mut node = Endpoint::new(info.get_type().unwrap(), info.get_id());
         node.set_hidio_params(
-            info.get_name().unwrap().to_string(),
-            info.get_serial().unwrap().to_string(),
+            info.get_name().unwrap().to_str().unwrap().to_string(),
+            info.get_serial().unwrap().to_str().unwrap().to_string(),
         );
 
         // Verify incoming auth key
-        if key != self.auth_key {
-            return Promise::err(Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Authentication denied (auth)".to_string(),
-            });
+        if pry!(key.to_str()) != self.auth_key {
+            return Promise::err(capnp::Error::failed(
+                "Authentication denied (auth)".to_string(),
+            ));
         }
 
         // Either re-use a capnp node or create a new one
@@ -267,13 +268,13 @@ impl hidio_capnp::hid_io_server::Server for HidIoServerImpl {
     }
 
     fn version(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::VersionParams,
         mut results: hidio_capnp::hid_io_server::VersionResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         // Get and set fields
         let mut version = results.get().init_version();
-        version.set_version(&format!(
+        version.set_version(format!(
             "{}{}",
             built_info::PKG_VERSION,
             built_info::GIT_VERSION.map_or_else(|| "".to_owned(), |v| format!(" (git {v})"))
@@ -285,49 +286,49 @@ impl hidio_capnp::hid_io_server::Server for HidIoServerImpl {
     }
 
     fn alive(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::AliveParams,
         mut results: hidio_capnp::hid_io_server::AliveResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         results.get().set_alive(true);
         Promise::ok(())
     }
 
     fn key(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::KeyParams,
         mut results: hidio_capnp::hid_io_server::KeyResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         // Get and set fields
         let mut key = results.get().init_key();
-        key.set_basic_key_path(&self.basic_key_dir.path().join("key").display().to_string());
-        key.set_auth_key_path(&self.auth_key_file.path().display().to_string());
+        key.set_basic_key_path(self.basic_key_dir.path().join("key").display().to_string());
+        key.set_auth_key_path(self.auth_key_file.path().display().to_string());
         Promise::ok(())
     }
 
     fn id(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::IdParams,
         mut results: hidio_capnp::hid_io_server::IdResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         results.get().set_id(self.uid);
         Promise::ok(())
     }
 
     fn name(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::NameParams,
         mut results: hidio_capnp::hid_io_server::NameResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         results.get().set_name("hid-io-core");
         Promise::ok(())
     }
 
     fn log_files(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io_server::LogFilesParams,
         mut results: hidio_capnp::hid_io_server::LogFilesResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         // Get list of log files
         let path = env::temp_dir()
             .join("hid-io-core*.log")
@@ -375,10 +376,10 @@ impl HidIoImpl {
 
 impl hidio_capnp::hid_io::Server for HidIoImpl {
     fn nodes(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::hid_io::NodesParams,
         mut results: hidio_capnp::hid_io::NodesResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let nodes = self.mailbox.nodes.read().unwrap();
         let mut result = results.get().init_nodes((nodes.len()) as u32);
         #[allow(clippy::significant_drop_in_scrutinee)]
@@ -415,17 +416,14 @@ impl hidio_capnp::hid_io::Server for HidIoImpl {
     }
 
     fn subscribe_nodes(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::hid_io::SubscribeNodesParams,
         mut results: hidio_capnp::hid_io::SubscribeNodesResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let sid = match self.subscriptions.read() {
             Ok(sub) => sub.nodes_next_id,
             Err(e) => {
-                return Promise::err(capnp::Error {
-                    kind: ::capnp::ErrorKind::Failed,
-                    description: format!("Failed to get sid lock: {e}"),
-                });
+                return Promise::err(capnp::Error::failed(format!("Failed to get sid lock: {e}")));
             }
         };
         info!(
@@ -555,14 +553,15 @@ impl common_capnp::node::Server for KeyboardNodeImpl {}
 
 impl hidio_capnp::node::Server for KeyboardNodeImpl {
     fn cli_command(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::node::CliCommandParams,
         _results: hidio_capnp::node::CliCommandResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
                 let params = params.get().unwrap();
-                let command = heapless::String::from(params.get_command().unwrap());
+                let command =
+                    heapless::String::from(params.get_command().unwrap().to_str().unwrap());
                 let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
                 let dst = mailbox::Address::DeviceHidio { uid: self.uid };
 
@@ -620,33 +619,30 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
                 // Send command
                 let cmd = h0031::Cmd { command };
                 if let Err(e) = intf.h0031_terminalcmd(cmd.clone(), false) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (cli_command): {cmd:?} {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!(
+                        "Error (cli_command): {cmd:?} {e:?}"
+                    )));
                 }
 
                 // Wait for Ack/Nak
                 match intf.result {
                     Ok(_msg) => Promise::ok(()),
-                    Err(e) => Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (cli_command): {e:?}"),
-                    }),
+                    Err(e) => {
+                        Promise::err(capnp::Error::failed(format!("Error (cli_command): {e:?}")))
+                    }
                 }
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 
     fn sleep_mode(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::node::SleepModeParams,
         mut results: hidio_capnp::node::SleepModeResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
                 let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
@@ -707,10 +703,7 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
 
                 // Send command
                 if let Err(e) = intf.h001a_sleepmode(h001a::Cmd {}) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (sleepmode): {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!("Error (sleepmode): {e:?}")));
                 }
 
                 // Wait for Ack/Nak
@@ -740,18 +733,17 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
                     },
                 }
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 
     fn flash_mode(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::node::FlashModeParams,
         results: hidio_capnp::node::FlashModeResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
                 let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
@@ -824,25 +816,21 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
 
                 // Send command
                 if let Err(e) = intf.h0016_flashmode(h0016::Cmd {}) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (flashmode): {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!("Error (flashmode): {e:?}")));
                 }
                 Promise::ok(())
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 
     fn manufacturing_test(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::node::ManufacturingTestParams,
         results: hidio_capnp::node::ManufacturingTestResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
                 let params = params.get().unwrap();
@@ -1042,25 +1030,23 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
 
                 // Send command
                 if let Err(e) = intf.h0050_manufacturing(h0050::Cmd { command, argument }) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (manufacturing_test): {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!(
+                        "Error (manufacturing_test): {e:?}"
+                    )));
                 }
                 Promise::ok(())
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 
     fn pixel_set(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::node::PixelSetParams,
         mut results: hidio_capnp::node::PixelSetResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
         let dst = mailbox::Address::DeviceHidio { uid: self.uid };
 
@@ -1138,10 +1124,10 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
     }
 
     fn pixel_setting(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::node::PixelSettingParams,
         mut results: hidio_capnp::node::PixelSettingResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
         let dst = mailbox::Address::DeviceHidio { uid: self.uid };
 
@@ -1240,10 +1226,10 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
     }
 
     fn info(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::node::InfoParams,
         mut results: hidio_capnp::node::InfoResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
         let dst = mailbox::Address::DeviceHidio { uid: self.uid };
 
@@ -1348,10 +1334,10 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
     }
 
     fn supported_ids(
-        &mut self,
+        self: Rc<Self>,
         _params: hidio_capnp::node::SupportedIdsParams,
         results: hidio_capnp::node::SupportedIdsResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         const MAX_IDS: usize = 200;
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
@@ -1409,25 +1395,23 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
 
                 // Send command
                 if let Err(e) = intf.h0000_supported_ids(h0000::Cmd {}) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (supported_ids): {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!(
+                        "Error (supported_ids): {e:?}"
+                    )));
                 }
                 Promise::ok(())
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 
     fn test(
-        &mut self,
+        self: Rc<Self>,
         params: hidio_capnp::node::TestParams,
         results: hidio_capnp::node::TestResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         const MAX_DATA_SIZE: usize = 500;
         match self.auth {
             AuthLevel::Secure | AuthLevel::Debug => {
@@ -1489,27 +1473,25 @@ impl hidio_capnp::node::Server for KeyboardNodeImpl {
                     },
                     false,
                 ) {
-                    return Promise::err(capnp::Error {
-                        kind: ::capnp::ErrorKind::Failed,
-                        description: format!("Error (supported_ids): {e:?}"),
-                    });
+                    return Promise::err(capnp::Error::failed(format!(
+                        "Error (supported_ids): {e:?}"
+                    )));
                 }
                 Promise::ok(())
             }
-            _ => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: "Insufficient authorization level".to_string(),
-            }),
+            _ => Promise::err(capnp::Error::failed(
+                "Insufficient authorization level".to_string(),
+            )),
         }
     }
 }
 
 impl keyboard_capnp::keyboard::Server for KeyboardNodeImpl {
     fn subscribe(
-        &mut self,
+        self: Rc<Self>,
         params: keyboard_capnp::keyboard::SubscribeParams,
         mut results: keyboard_capnp::keyboard::SubscribeResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let options = pry!(pry!(params.get()).get_options());
         let mut filter = KeyboardSignalFilter::default();
         for option in options.iter() {
@@ -1685,10 +1667,10 @@ impl common_capnp::node::Server for DaemonNodeImpl {}
 
 impl daemon_capnp::daemon::Server for DaemonNodeImpl {
     fn subscribe(
-        &mut self,
+        self: Rc<Self>,
         params: daemon_capnp::daemon::SubscribeParams,
         mut results: daemon_capnp::daemon::SubscribeResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let sid = self.subscriptions.read().unwrap().daemon_node_next_id;
         info!("Adding DaemonNode watcher sid:{} uid:{}", sid, self.uid);
         let client = pry!(pry!(params.get()).get_subscriber());
@@ -1722,12 +1704,12 @@ impl daemon_capnp::daemon::Server for DaemonNodeImpl {
     }
 
     fn unicode_text(
-        &mut self,
+        self: Rc<Self>,
         params: daemon_capnp::daemon::UnicodeTextParams,
         mut _results: daemon_capnp::daemon::UnicodeTextResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let params = params.get().unwrap();
-        let string = heapless::String::from(params.get_string().unwrap());
+        let string = heapless::String::from(params.get_string().unwrap().to_str().unwrap());
         let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
         let dst = mailbox::Address::Module;
 
@@ -1779,29 +1761,27 @@ impl daemon_capnp::daemon::Server for DaemonNodeImpl {
         // Send command
         let cmd = h0017::Cmd { string };
         if let Err(e) = intf.h0017_unicodetext(cmd.clone(), false) {
-            return Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: format!("Error (unicodetext): {cmd:?} {e:?}"),
-            });
+            return Promise::err(capnp::Error::failed(format!(
+                "Error (unicodetext): {cmd:?} {e:?}"
+            )));
         }
 
         // Wait for Ack/Nak
         match intf.result {
             Ok(_msg) => Promise::ok(()),
-            Err(msg) => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: format!("Error (unicode_text): {msg:?}"),
-            }),
+            Err(msg) => Promise::err(capnp::Error::failed(format!(
+                "Error (unicode_text): {msg:?}"
+            ))),
         }
     }
 
     fn unicode_state(
-        &mut self,
+        self: Rc<Self>,
         params: daemon_capnp::daemon::UnicodeStateParams,
         mut _results: daemon_capnp::daemon::UnicodeStateResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let params = params.get().unwrap();
-        let symbols = heapless::String::from(params.get_characters().unwrap());
+        let symbols = heapless::String::from(params.get_characters().unwrap().to_str().unwrap());
         let src = mailbox::Address::ApiCapnp { uid: self.node.uid };
         let dst = mailbox::Address::Module;
 
@@ -1853,27 +1833,25 @@ impl daemon_capnp::daemon::Server for DaemonNodeImpl {
         // Send command
         let cmd = h0018::Cmd { symbols };
         if let Err(e) = intf.h0018_unicodestate(cmd.clone(), false) {
-            return Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: format!("Error (unicodetext): {cmd:?} {e:?}"),
-            });
+            return Promise::err(capnp::Error::failed(format!(
+                "Error (unicodetext): {cmd:?} {e:?}"
+            )));
         }
 
         // Wait for Ack/Nak
         match intf.result {
             Ok(_msg) => Promise::ok(()),
-            Err(msg) => Promise::err(capnp::Error {
-                kind: ::capnp::ErrorKind::Failed,
-                description: format!("Error (unicode_text): {msg:?}"),
-            }),
+            Err(msg) => Promise::err(capnp::Error::failed(format!(
+                "Error (unicode_text): {msg:?}"
+            ))),
         }
     }
 
     fn info(
-        &mut self,
+        self: Rc<Self>,
         _params: daemon_capnp::daemon::InfoParams,
         mut results: daemon_capnp::daemon::InfoResults,
-    ) -> Promise<(), Error> {
+    ) -> impl core::future::Future<Output = Result<(), Error>> + 'static {
         let mut info = results.get().init_info();
         // Set version info
         info.set_hidio_major_version(built_info::PKG_VERSION_MAJOR.parse::<u16>().unwrap());
@@ -1882,7 +1860,7 @@ impl daemon_capnp::daemon::Server for DaemonNodeImpl {
 
         // Set OS info
         info.set_os(built_info::CFG_OS);
-        info.set_os_version(&sys_info::os_release().unwrap());
+        info.set_os_version(sys_info::os_release().unwrap());
 
         // Set daemon name
         info.set_host_name(built_info::PKG_NAME);
@@ -1973,10 +1951,14 @@ async fn server_bind(
     let subject_alt_names = vec!["localhost".to_string()];
     let pair = generate_simple_self_signed(subject_alt_names).unwrap();
 
-    let cert = Certificate(pair.serialize_der().unwrap());
-    let pkey = PrivateKey(pair.serialize_private_key_der());
-    let config = ServerConfig::builder()
-        .with_safe_defaults()
+    let cert = CertificateDer::from(pair.serialize_der().unwrap());
+    let pkey = PrivateKeyDer::try_from(pair.serialize_private_key_der()).unwrap();
+    // Keep ring provider so x86_64-pc-windows-gnu cross-builds do not require CMake/NASM.
+    #[allow(deprecated)]
+    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], pkey)
         .unwrap();
