@@ -142,8 +142,19 @@ impl HidIoServerImpl {
             .prefix("hidio")
             .tempdir()
             .expect("Unable to create dir");
-        let mut basic_key_file =
-            File::create(basic_key_dir.path().join("key")).expect("Unable to create file");
+        let basic_key_path = basic_key_dir.path().join("key");
+        let mut basic_key_file = File::create(&basic_key_path).expect("Unable to create file");
+
+        // Ensure basic key directory and file are world-readable on Unix while auth_key_file
+        // remains owner-only (0o600 from tempfile::Builder::tempfile).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(basic_key_dir.path(), std::fs::Permissions::from_mode(0o755))
+                .expect("Unable to set basic key dir permissions");
+            std::fs::set_permissions(&basic_key_path, std::fs::Permissions::from_mode(0o644))
+                .expect("Unable to set basic key file permissions");
+        }
 
         // Create temp file for auth key
         // Only this user can read the auth key
@@ -2762,5 +2773,166 @@ mod keyboard_filter_tests {
         assert!(filter.add(ManufacturingResult));
         assert!(filter.accepts(HidIoCommandId::ManufacturingResult, HidIoPacketType::Data));
         assert!(!filter.accepts(HidIoCommandId::ManufacturingResult, HidIoPacketType::NaData));
+    }
+}
+
+#[cfg(test)]
+mod auth_mode_tests {
+    use super::*;
+
+    #[test]
+    fn basic_and_auth_modes_enforce_key_permissions_and_access_levels() {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let rt_handle = rt.clone();
+        rt.block_on(async move {
+            let local = tokio::task::LocalSet::new();
+            local
+                .run_until(async move {
+                    let mailbox = mailbox::Mailbox::new(rt_handle);
+                    let mut keyboard = Endpoint::new(common_capnp::NodeType::UsbKeyboard, 42);
+                    keyboard.set_hidio_params("TestBoard".to_string(), "SN-42".to_string());
+                    mailbox.nodes.write().unwrap().push(keyboard);
+
+                    let connections: Arc<RwLock<HashMap<u64, Vec<u64>>>> =
+                        Arc::new(RwLock::new(HashMap::from([(1u64, Vec::new())])));
+                    let subscriptions = Rc::new(RwLock::new(Subscriptions::new()));
+                    let server: hidio_capnp::hid_io_server::Client = capnp_rpc::new_client(
+                        HidIoServerImpl::new(mailbox, connections, 1, subscriptions),
+                    );
+
+                    // Fetch both key paths via Cap'n Proto RPC
+                    let key_resp = server.key_request().send().promise.await.unwrap();
+                    let key_info = key_resp.get().unwrap().get_key().unwrap();
+                    let basic_path = key_info.get_basic_key_path().unwrap().to_string().unwrap();
+                    let auth_path = key_info.get_auth_key_path().unwrap().to_string().unwrap();
+                    assert_ne!(basic_path, auth_path);
+
+                    let basic_key = std::fs::read_to_string(&basic_path).unwrap();
+                    let auth_key = std::fs::read_to_string(&auth_path).unwrap();
+                    assert!(!basic_key.is_empty());
+                    assert!(!auth_key.is_empty());
+                    assert_ne!(basic_key, auth_key);
+
+                    // Verify Unix file/dir permissions: basic is world-readable, auth is owner-only.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let basic_dir_mode =
+                            std::fs::metadata(std::path::Path::new(&basic_path).parent().unwrap())
+                                .unwrap()
+                                .permissions()
+                                .mode()
+                                & 0o777;
+                        let basic_file_mode =
+                            std::fs::metadata(&basic_path).unwrap().permissions().mode() & 0o777;
+                        let auth_file_mode =
+                            std::fs::metadata(&auth_path).unwrap().permissions().mode() & 0o777;
+                        assert_eq!(basic_dir_mode, 0o755);
+                        assert_eq!(basic_file_mode, 0o644);
+                        assert_eq!(auth_file_mode, 0o600);
+                    }
+
+                    // Wrong key and cross-mode auth key must be rejected for basic().
+                    for bad_key in ["wrong-key", auth_key.as_str()] {
+                        let mut req = server.basic_request();
+                        {
+                            let mut info = req.get().get_info().unwrap();
+                            info.set_type(common_capnp::NodeType::HidioApi);
+                            info.set_name("test-basic");
+                            info.set_serial("basic-1");
+                            info.set_id(1);
+                        }
+                        req.get().set_key(bad_key);
+                        let err = req.send().promise.await.err().unwrap();
+                        assert!(err.to_string().contains("Authentication denied (basic)"));
+                    }
+
+                    // Wrong key and cross-mode basic key must be rejected for auth().
+                    for bad_key in ["wrong-key", basic_key.as_str()] {
+                        let mut req = server.auth_request();
+                        {
+                            let mut info = req.get().get_info().unwrap();
+                            info.set_type(common_capnp::NodeType::HidioApi);
+                            info.set_name("test-auth");
+                            info.set_serial("auth-1");
+                            info.set_id(1);
+                        }
+                        req.get().set_key(bad_key);
+                        let err = req.send().promise.await.err().unwrap();
+                        assert!(err.to_string().contains("Authentication denied (auth)"));
+                    }
+
+                    // Valid basic key authenticates, lists nodes, and blocks privileged flash_mode.
+                    let basic_port = {
+                        let mut req = server.basic_request();
+                        {
+                            let mut info = req.get().get_info().unwrap();
+                            info.set_type(common_capnp::NodeType::HidioApi);
+                            info.set_name("test-basic");
+                            info.set_serial("basic-1");
+                            info.set_id(1);
+                        }
+                        req.get().set_key(&basic_key);
+                        req.send()
+                            .promise
+                            .await
+                            .unwrap()
+                            .get()
+                            .unwrap()
+                            .get_port()
+                            .unwrap()
+                    };
+                    let nodes_resp = basic_port.nodes_request().send().promise.await.unwrap();
+                    let nodes = nodes_resp.get().unwrap().get_nodes().unwrap();
+                    let kb_node = nodes
+                        .iter()
+                        .find_map(|n| match n.get_node().which().ok()? {
+                            common_capnp::destination::node::Which::Keyboard(kb) => kb.ok(),
+                            _ => None,
+                        })
+                        .expect("expected registered keyboard node");
+                    let flash_err = hidio_capnp::node::Client {
+                        client: kb_node.client,
+                    }
+                    .flash_mode_request()
+                    .send()
+                    .promise
+                    .await
+                    .err()
+                    .unwrap();
+                    assert!(flash_err
+                        .to_string()
+                        .contains("Insufficient authorization level"));
+
+                    // Valid auth key authenticates and lists nodes at full AUTH_LEVEL.
+                    let auth_port = {
+                        let mut req = server.auth_request();
+                        {
+                            let mut info = req.get().get_info().unwrap();
+                            info.set_type(common_capnp::NodeType::HidioApi);
+                            info.set_name("test-auth");
+                            info.set_serial("auth-1");
+                            info.set_id(1);
+                        }
+                        req.get().set_key(&auth_key);
+                        req.send()
+                            .promise
+                            .await
+                            .unwrap()
+                            .get()
+                            .unwrap()
+                            .get_port()
+                            .unwrap()
+                    };
+                    let auth_nodes = auth_port.nodes_request().send().promise.await.unwrap();
+                    assert!(!auth_nodes.get().unwrap().get_nodes().unwrap().is_empty());
+                })
+                .await;
+        });
     }
 }
